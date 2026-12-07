@@ -89,18 +89,31 @@ function inferMediaTypeFromUrl(url, anchorText = '', postType = 'reel') {
   return 'video';
 }
 
+function scoreLinkQuality(link, anchorText = '') {
+  const text = `${anchorText} ${link}`.toLowerCase();
+  let score = 0;
+  if (text.includes('1080')) score += 100;
+  else if (text.includes('720')) score += 70;
+  else if (text.includes('hd') || text.includes('high')) score += 60;
+  if (text.includes('.mp4') || text.includes('video')) score += 30;
+  if (text.includes('server 1') || text.includes('download')) score += 10;
+  if (text.includes('thumb') || text.includes('150x150') || text.includes('320x320')) score -= 100;
+  return score;
+}
+
 function parseDownloaderHtmlCards(html, decodeEscapes, postType = 'reel') {
   const items = [];
   const seenUrls = new Set();
 
-  // Split by individual carousel cards (<li> or .download-items)
   const cardBlocks = html.split(
     /<li[^>]*class=["'][^"']*download-box[^"']*["'][^>]*>|<div[^>]*class=["'][^"']*download-items[^"']*["'][^>]*>/i
   );
   const blocksToParse = cardBlocks.length > 1 ? cardBlocks.slice(1) : [html];
 
   for (const block of blocksToParse) {
-    const thumbMatch = block.match(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/i);
+    const thumbMatch =
+      block.match(/<img[^>]+(?:data-src|data-lazy-src|src)=["'](https?:\/\/[^"']+)["']/i) ||
+      block.match(/poster=["'](https?:\/\/[^"']+)["']/i);
     const thumb = thumbMatch?.[1] ? decodeEscapes(thumbMatch[1]) : '';
 
     const linkMatches = [...block.matchAll(/<a[^>]+href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)];
@@ -120,11 +133,17 @@ function parseDownloaderHtmlCards(html, decodeEscapes, postType = 'reel') {
 
       if (!isMediaLink || seenUrls.has(link)) continue;
       seenUrls.add(link);
-      validCardLinks.push({ link, anchorText });
+      validCardLinks.push({
+        link,
+        anchorText,
+        score: scoreLinkQuality(link, anchorText)
+      });
     }
 
     if (validCardLinks.length > 0) {
-      // Take ONLY the first (highest-quality) link per card, never duplicate Server 1 + Server 2 as 2 cards
+      // Sort descending so highest quality (1080p / original) is always first
+      validCardLinks.sort((a, b) => b.score - a.score);
+
       const primary = validCardLinks[0];
       const secondary = validCardLinks[1]?.link || primary.link;
       const mediaType = inferMediaTypeFromUrl(primary.link, primary.anchorText, postType);
@@ -136,11 +155,11 @@ function parseDownloaderHtmlCards(html, decodeEscapes, postType = 'reel') {
         imageUrl: mediaType === 'photo' ? primary.link : null,
         server2Url: secondary,
         thumbnail: thumb || (mediaType === 'photo' ? primary.link : ''),
+        qualityLabel: primary.anchorText.includes('1080') ? '1080p HD' : 'Original HD',
         width: 1080,
         height: mediaType === 'photo' ? 1350 : 1920
       });
 
-      // A Reel or IGTV link is ALWAYS a single video—never return multiple cards
       if (postType === 'reel' || postType === 'tv') {
         return [items[0]];
       }
@@ -150,7 +169,45 @@ function parseDownloaderHtmlCards(html, decodeEscapes, postType = 'reel') {
   return items;
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
+function extractSidecarFromJsonText(rawText, postType) {
+  // Attempts to extract full multi-slide carousel structure from embedded Instagram JSON
+  try {
+    const sidecarMatch = rawText.match(/"edge_sidecar_to_children"\s*:\s*(\{"edges"\s*:\s*\[[\s\S]*?\]\s*\})/);
+    if (sidecarMatch && postType !== 'reel' && postType !== 'tv') {
+      const parsed = JSON.parse(sidecarMatch[1]);
+      if (Array.isArray(parsed.edges) && parsed.edges.length > 0) {
+        return parsed.edges
+          .map((edge, idx) => {
+            const node = edge.node || {};
+            const isVid = Boolean(node.is_video && node.video_url);
+            const bestImage =
+              node.display_resources?.[node.display_resources.length - 1]?.src ||
+              node.display_url ||
+              '';
+            const stream = isVid ? node.video_url : bestImage;
+            if (!stream) return null;
+            return {
+              index: idx,
+              type: isVid ? 'video' : 'photo',
+              videoUrl: isVid ? stream : null,
+              imageUrl: !isVid ? stream : null,
+              server2Url: stream,
+              thumbnail: bestImage,
+              qualityLabel: 'Original HD',
+              width: node.dimensions?.width || 1080,
+              height: node.dimensions?.height || (isVid ? 1920 : 1350)
+            };
+          })
+          .filter(Boolean);
+      }
+    }
+  } catch {
+    // Fall back to regex extraction
+  }
+  return null;
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -175,7 +232,7 @@ export default async function handler(req, res) {
   const { shortcode, type = 'reel', downloadUrl, proxyImage, filename } = req.query;
 
   // =========================================================================
-  // MODE 0: THUMBNAIL IMAGE PROXY (Fixes Safari Cross-Origin Blank Posters)
+  // MODE 0: THUMBNAIL IMAGE PROXY (Fixes Safari & CORS Hotlink Blocks)
   // =========================================================================
   if (proxyImage) {
     try {
@@ -185,10 +242,11 @@ export default async function handler(req, res) {
           headers: {
             'User-Agent':
               'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
-            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+            Referer: 'https://www.instagram.com/'
           }
         },
-        5000
+        5500
       );
 
       if (!imgRes.ok) {
@@ -222,7 +280,7 @@ export default async function handler(req, res) {
           },
           redirect: 'follow'
         },
-        9000
+        12000
       );
 
       const contentType = (response.headers.get('content-type') || '').toLowerCase();
@@ -275,10 +333,12 @@ export default async function handler(req, res) {
   }
 
   // =========================================================================
-  // MODE 2: PARALLEL MULTI-SERVER INSTAGRAM EXTRACTOR (Fast & Foolproof)
+  // MODE 2: PARALLEL MULTI-SERVER INSTAGRAM EXTRACTOR
   // =========================================================================
-  if (!shortcode) {
-    return res.status(400).json({ error: 'Missing Instagram shortcode' });
+  if (!shortcode || !/^[A-Za-z0-9_-]{5,25}$/.test(shortcode)) {
+    return res.status(400).json({
+      error: 'Invalid Instagram link format. Please paste a valid public Reel, Post, or Carousel URL.'
+    });
   }
 
   const decodeEscapes = (str) => {
@@ -292,7 +352,7 @@ export default async function handler(req, res) {
 
   const targetUrl = `https://www.instagram.com/${type === 'p' ? 'p' : 'reel'}/${shortcode}/`;
 
-  // Engine A: FastDL / SaveF / SaveInsta AjaxSearch Race
+  // Engine A: AjaxSearch Race
   const runAjaxEndpoint = async (endpoint) => {
     const originUrl = new URL(endpoint).origin;
     const body = new URLSearchParams({ q: targetUrl, t: 'media', lang: 'en' });
@@ -310,7 +370,7 @@ export default async function handler(req, res) {
         },
         body: body.toString()
       },
-      4500
+      5000
     );
 
     if (!ajaxRes.ok) throw new Error('Ajax failed');
@@ -351,7 +411,7 @@ export default async function handler(req, res) {
         },
         body: snapBody.toString()
       },
-      4500
+      5000
     );
 
     if (!snapRes.ok) throw new Error('SnapSave failed');
@@ -371,7 +431,7 @@ export default async function handler(req, res) {
     };
   };
 
-  // Engine C: Instagram Embed Captioned HTML Parser
+  // Engine C: Instagram Embed Captioned Parser (Now supports full Carousels)
   const runEmbedParser = async () => {
     const embedUrl = `https://www.instagram.com/p/${shortcode}/embed/captioned/`;
     const embedRes = await fetchWithTimeout(
@@ -383,11 +443,33 @@ export default async function handler(req, res) {
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
         }
       },
-      4500
+      5000
     );
 
     if (!embedRes.ok) throw new Error('Embed failed');
     const html = await embedRes.text();
+
+    const userMatch =
+      html.match(/\\?"username\\?"\s*:\s*\\?"([^"\\]+)\\?"/) ||
+      html.match(/class="UsernameText"[^>]*>([^<]+)</);
+    const authorHandle = userMatch ? userMatch[1].trim() : 'instagram_creator';
+
+    // 1. Check for full multi-slide carousel structure inside embedded JSON
+    const unescapedHtml = html.replace(/\\"/g, '"').replace(/\\\//g, '/');
+    const sidecarItems = extractSidecarFromJsonText(unescapedHtml, type);
+    if (sidecarItems && sidecarItems.length > 0) {
+      return {
+        status: 'ok',
+        shortcode,
+        authorName: `@${authorHandle}`,
+        authorHandle,
+        authorAvatar: sidecarItems[0].thumbnail || '',
+        caption: `Instagram CAROUSEL (#${shortcode})`,
+        items: sidecarItems
+      };
+    }
+
+    // 2. Single Reel / Video / Photo extraction
     const videos = [];
     const images = [];
 
@@ -411,11 +493,6 @@ export default async function handler(req, res) {
       throw new Error('No media in embed');
     }
 
-    const userMatch =
-      html.match(/\\?"username\\?"\s*:\s*\\?"([^"\\]+)\\?"/) ||
-      html.match(/class="UsernameText"[^>]*>([^<]+)</);
-    const authorHandle = userMatch ? userMatch[1].trim() : 'instagram_creator';
-
     if (type === 'reel' || type === 'tv' || uniqueVideos.length > 0) {
       const primaryVid = uniqueVideos[0];
       if (!primaryVid) throw new Error('No reel video in embed');
@@ -433,6 +510,7 @@ export default async function handler(req, res) {
             videoUrl: primaryVid,
             server2Url: primaryVid,
             thumbnail: uniqueImages[0] || '',
+            qualityLabel: 'Original HD',
             width: 1080,
             height: 1920
           }
@@ -453,6 +531,7 @@ export default async function handler(req, res) {
         imageUrl: img,
         server2Url: img,
         thumbnail: img,
+        qualityLabel: 'Original HD',
         width: 1080,
         height: 1350
       }))
@@ -460,7 +539,6 @@ export default async function handler(req, res) {
   };
 
   try {
-    // Race all primary engines simultaneously—returns as soon as the FASTEST server succeeds!
     const fastestResult = await Promise.any([
       runAjaxEndpoint('https://fastdl.to/api/ajaxSearch'),
       runAjaxEndpoint('https://savef.app/api/ajaxSearch'),
@@ -471,7 +549,7 @@ export default async function handler(req, res) {
 
     return res.status(200).json(fastestResult);
   } catch {
-    // Fallback: GraphQL API (for multi-slide carousels if external APIs are rate-limited)
+    // Fallback: GraphQL API (Full carousel + single post support)
     try {
       const pageRes = await fetchWithTimeout(
         `https://www.instagram.com/${type === 'p' ? 'p' : 'reel'}/${shortcode}/`,
@@ -569,6 +647,7 @@ export default async function handler(req, res) {
                 imageUrl: !isVid ? stream : null,
                 server2Url: stream,
                 thumbnail: bestImage,
+                qualityLabel: 'Original HD',
                 width: node.dimensions?.width || 1080,
                 height: node.dimensions?.height || (isVid ? 1920 : 1350)
               };
@@ -588,6 +667,7 @@ export default async function handler(req, res) {
                 imageUrl: !isVid ? stream : null,
                 server2Url: stream,
                 thumbnail: bestImage,
+                qualityLabel: 'Original HD',
                 width: media.dimensions?.width || 1080,
                 height: media.dimensions?.height || (isVid ? 1920 : 1350)
               }
@@ -614,7 +694,8 @@ export default async function handler(req, res) {
     }
 
     return res.status(404).json({
-      error: 'Could not extract this link. Please ensure the Instagram post or Reel is public.'
+      error:
+        'Unable to download this link. Please verify the URL is correct and the Instagram post or Reel is from a public account.'
     });
   }
 }

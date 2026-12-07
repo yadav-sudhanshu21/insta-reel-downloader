@@ -63,27 +63,57 @@ function AdsterraBanner({ adKey, width, height, scriptSrc }) {
 // INSTAGRAM URL PARSER & SHORTCODE EXTRACTOR
 // ==========================================
 function parseInstagramUrl(input) {
-  if (!input) return null;
+  if (!input || typeof input !== 'string') {
+    return { valid: false, reason: 'Please paste an Instagram Reel, Post, or Carousel link.' };
+  }
   const trimmed = input.trim();
 
+  // Check if it's even a URL or Instagram domain
+  if (!/(instagram\.com|instagr\.am|vxinstagram\.com)/i.test(trimmed)) {
+    return {
+      valid: false,
+      reason: 'Link is not correct. Please paste a valid Instagram URL (e.g., https://www.instagram.com/reel/...).'
+    };
+  }
+
+  // Catch non-downloadable Instagram links specifically
+  if (/instagram\.com\/stories\//i.test(trimmed)) {
+    return {
+      valid: false,
+      reason: 'Instagram Stories expire and require login, so they cannot be downloaded. Please paste a public Reel or Post link.'
+    };
+  }
+  if (/instagram\.com\/(?:direct|explore|accounts|reels\/?$)/i.test(trimmed)) {
+    return {
+      valid: false,
+      reason: 'This is a general Instagram page, not a specific post or Reel. Open a specific post, copy its link, and paste it here.'
+    };
+  }
+
   const urlMatch = trimmed.match(
-    /(https?:\/\/(?:www\.)?(?:instagram\.com|instagr\.am)\/[^\s]+)/i
+    /(https?:\/\/(?:www\.)?(?:instagram\.com|instagr\.am|vxinstagram\.com)\/[^\s]+)/i
   );
   const candidate = urlMatch ? urlMatch[1] : trimmed;
 
   const regex =
     /(?:https?:\/\/)?(?:www\.)?(?:instagram\.com|instagr\.am|vxinstagram\.com)\/(?:[A-Za-z0-9_.]+\/)?(reel|reels|p|tv)\/([A-Za-z0-9_-]{5,25})/i;
   const match = candidate.match(regex);
-  if (match) {
-    const rawType = match[1].toLowerCase();
+
+  if (!match) {
     return {
-      type: rawType === 'reels' ? 'reel' : rawType,
-      shortcode: match[2],
-      cleanUrl: `https://www.instagram.com/${rawType === 'reels' ? 'reel' : rawType}/${match[2]}/`
+      valid: false,
+      reason: 'Link is not correct or points to a profile page. Please paste a direct link to an Instagram Reel (/reel/), Post (/p/), or Video (/tv/).'
     };
   }
 
-  return null;
+  const rawType = match[1].toLowerCase();
+  const normalizedType = rawType === 'reels' ? 'reel' : rawType;
+  return {
+    valid: true,
+    type: normalizedType,
+    shortcode: match[2],
+    cleanUrl: `https://www.instagram.com/${normalizedType}/${match[2]}/`
+  };
 }
 
 // ============================================================================
@@ -91,25 +121,38 @@ function parseInstagramUrl(input) {
 // ============================================================================
 function MediaPreviewPlayer({ mediaItem }) {
   const [isPlaying, setIsPlaying] = useState(false);
-  const [thumbFailed, setThumbFailed] = useState(false);
+  const [proxyFailed, setProxyFailed] = useState(false);
+  const [rawFailed, setRawFailed] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
 
-  const rawThumb = mediaItem.thumbnail || mediaItem.previewUrl || "";
+  const rawThumb = mediaItem.thumbnail || mediaItem.previewUrl || '';
   const proxiedThumb =
-    rawThumb && rawThumb.startsWith("http")
+    rawThumb && rawThumb.startsWith('http')
       ? `/api/instagram?proxyImage=${encodeURIComponent(rawThumb)}`
-      : "";
+      : '';
 
-  // PHOTO MODE: Clean image preview with NO play button and NO MP4 badge
-  if (mediaItem.type === "photo") {
+  const activePoster = !proxyFailed && proxiedThumb ? proxiedThumb : !rawFailed ? rawThumb : '';
+
+  if (mediaItem.type === 'photo') {
     return (
       <div className="w-full h-full relative flex items-center justify-center bg-[#162D1F] overflow-hidden">
-        <img
-          src={!thumbFailed && proxiedThumb ? proxiedThumb : mediaItem.previewUrl}
-          alt="Free Instagram Photo Download"
-          onError={() => setThumbFailed(true)}
-          className="w-full h-full object-contain"
-        />
+        {activePoster ? (
+          <img
+            src={activePoster}
+            alt="Instagram Photo Preview"
+            referrerPolicy="no-referrer"
+            onError={() => {
+              if (!proxyFailed) setProxyFailed(true);
+              else setRawFailed(true);
+            }}
+            className="w-full h-full object-contain"
+          />
+        ) : (
+          <div className="flex flex-col items-center justify-center text-[#E8DCC4]/80 p-4 text-center">
+            <Sparkles className="w-7 h-7 text-[#8B5CF6] mb-2" />
+            <span className="text-xs font-semibold">High-Res Photo Ready</span>
+          </div>
+        )}
         <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-black/75 text-[#E8DCC4] text-[10px] font-bold tracking-wider uppercase backdrop-blur-xs">
           PHOTO • JPG
         </span>
@@ -117,13 +160,12 @@ function MediaPreviewPlayer({ mediaItem }) {
     );
   }
 
-  // VIDEO MODE: Active HTML5 video player once tapped
   if (isPlaying && !videoFailed && mediaItem.previewUrl) {
     return (
       <video
         key={mediaItem.previewUrl}
         src={mediaItem.previewUrl}
-        poster={proxiedThumb}
+        poster={activePoster}
         controls
         autoPlay
         playsInline
@@ -136,7 +178,6 @@ function MediaPreviewPlayer({ mediaItem }) {
     );
   }
 
-  // VIDEO MODE: Thumbnail poster with purple Play button
   return (
     <div
       onClick={() => {
@@ -146,11 +187,15 @@ function MediaPreviewPlayer({ mediaItem }) {
       }}
       className="w-full h-full relative flex items-center justify-center bg-[#162D1F] cursor-pointer group overflow-hidden"
     >
-      {proxiedThumb && !thumbFailed ? (
+      {activePoster ? (
         <img
-          src={proxiedThumb}
-          alt="Instagram Reel thumbnail preview"
-          onError={() => setThumbFailed(true)}
+          src={activePoster}
+          alt="Instagram Video Poster"
+          referrerPolicy="no-referrer"
+          onError={() => {
+            if (!proxyFailed) setProxyFailed(true);
+            else setRawFailed(true);
+          }}
           className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
         />
       ) : (
@@ -167,7 +212,7 @@ function MediaPreviewPlayer({ mediaItem }) {
       </div>
 
       <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-black/75 text-[#E8DCC4] text-[10px] font-bold tracking-wider uppercase backdrop-blur-xs">
-        VIDEO • MP4
+        {mediaItem.qualityLabel || 'VIDEO • MP4'}
       </span>
     </div>
   );
@@ -350,16 +395,23 @@ export default function App() {
     );
   };
 
+const activeShortcodeRef = useRef(null);
+
   const handleExtract = async (e, customUrl) => {
     if (e) e.preventDefault();
-    const targetUrl = customUrl ?? urlInput;
+    const targetUrl = (customUrl ?? urlInput).trim();
     setError('');
 
     const parsed = parseInstagramUrl(targetUrl);
-    if (!parsed) {
-      setError('Please paste a valid Instagram link (e.g. https://www.instagram.com/reel/...)');
+    if (!parsed.valid) {
+      setResult(null);
+      setError(parsed.reason);
       return;
     }
+
+    // Prevent duplicate concurrent fetches for the exact same shortcode
+    if (loading && activeShortcodeRef.current === parsed.shortcode) return;
+    activeShortcodeRef.current = parsed.shortcode;
 
     setLoading(true);
     try {
@@ -369,9 +421,14 @@ export default function App() {
         resultSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 150);
     } catch (err) {
-      setError(err.message || "Couldn't extract this link. Make sure the post is public.");
+      setResult(null);
+      setError(
+        err.message ||
+          'Link is not correct or the post is private. Please check the URL and make sure the account is public.'
+      );
     } finally {
       setLoading(false);
+      activeShortcodeRef.current = null;
     }
   };
 
@@ -380,7 +437,7 @@ export default function App() {
     setUrlInput(val);
     setError('');
     const parsed = parseInstagramUrl(val);
-    if (parsed && val.length > 24 && !loading) {
+    if (parsed.valid && !loading) {
       handleExtract(null, val);
     }
   };
@@ -391,12 +448,9 @@ export default function App() {
       if (text) {
         setUrlInput(text);
         setError('');
-        const parsed = parseInstagramUrl(text);
-        if (parsed) {
-          handleExtract(null, text);
-        }
+        handleExtract(null, text);
       }
-    } catch (e) {
+    } catch {
       inputRef.current?.focus();
     }
   };
