@@ -4,12 +4,15 @@ import {
   Sparkles,
   AlertCircle,
   Loader2,
-  Trash2,
-  ChevronRight,
   ClipboardPaste,
   RotateCcw,
+  ShieldCheck,
+  ChevronDown,
+  Smartphone,
+  Monitor,
+  CheckCircle2,
   Play,
-  Check
+  X
 } from 'lucide-react';
 
 // ==========================================
@@ -19,7 +22,6 @@ function parseInstagramUrl(input) {
   if (!input) return null;
   const trimmed = input.trim();
 
-  // Extract Instagram link even if pasted with caption text around it
   const urlMatch = trimmed.match(
     /(https?:\/\/(?:www\.)?(?:instagram\.com|instagr\.am)\/[^\s]+)/i
   );
@@ -40,30 +42,127 @@ function parseInstagramUrl(input) {
   return null;
 }
 
+// ============================================================================
+// SAFE THUMBNAIL + VIDEO PREVIEW PLAYER (Fixes Safari Black Screen)
+// ============================================================================
+function MediaPreviewPlayer({ mediaItem }) {
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [thumbFailed, setThumbFailed] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(false);
+
+  // Route Instagram thumbnails through our same-origin proxy so Safari never blocks them
+  const proxiedThumb =
+    mediaItem.thumbnail && mediaItem.thumbnail.startsWith('http')
+      ? `/api/instagram?proxyImage=${encodeURIComponent(mediaItem.thumbnail)}`
+      : '';
+
+  if (mediaItem.type === 'photo') {
+    return (
+      <img
+        src={proxiedThumb || mediaItem.previewUrl}
+        alt="Free Instagram Video Download media"
+        className="w-full h-full object-contain"
+      />
+    );
+  }
+
+  if (isPlaying && !videoFailed && mediaItem.previewUrl) {
+    return (
+      <video
+        key={mediaItem.previewUrl}
+        src={mediaItem.previewUrl}
+        poster={proxiedThumb}
+        controls
+        autoPlay
+        playsInline
+        onError={() => {
+          setVideoFailed(true);
+          setIsPlaying(false);
+        }}
+        className="w-full h-full object-contain bg-black"
+      />
+    );
+  }
+
+  return (
+    <div
+      onClick={() => {
+        if (!videoFailed && mediaItem.previewUrl) {
+          setIsPlaying(true);
+        }
+      }}
+      className="w-full h-full relative flex items-center justify-center bg-[#162D1F] cursor-pointer group overflow-hidden"
+    >
+      {proxiedThumb && !thumbFailed ? (
+        <img
+          src={proxiedThumb}
+          alt="Instagram Reel thumbnail preview"
+          onError={() => setThumbFailed(true)}
+          className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+        />
+      ) : (
+        <div className="flex flex-col items-center justify-center text-[#E8DCC4]/80 p-4 text-center">
+          <Sparkles className="w-7 h-7 text-[#8B5CF6] mb-2" />
+          <span className="text-xs font-semibold">Instagram HD Video Ready</span>
+        </div>
+      )}
+
+      <div className="absolute inset-0 bg-black/25 group-hover:bg-black/35 transition flex items-center justify-center">
+        <div className="w-14 h-14 rounded-full bg-[#8B5CF6] group-hover:bg-[#7c4dff] text-white flex items-center justify-center shadow-2xl transition-transform group-hover:scale-105">
+          <Play className="w-6 h-6 fill-white ml-0.5" />
+        </div>
+      </div>
+
+      <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-black/75 text-[#E8DCC4] text-[10px] font-bold tracking-wider uppercase backdrop-blur-xs">
+        HD • MP4
+      </span>
+    </div>
+  );
+}
+
+const FAQ_ITEMS = [
+  {
+    q: 'Is Free Instagram Video Downloader completely free to use?',
+    a: 'Yes, our tool is 100% free with no daily download limits, hidden subscriptions, or account registration required. You can save as many public Instagram Reels, videos, carousels, and photos as you want.'
+  },
+  {
+    q: 'What video quality will be downloaded?',
+    a: 'Our multi-server extraction engine automatically retrieves the highest original MP4 resolution uploaded by the creator (up to 1080p Full HD) with original audio and zero watermarks.'
+  },
+  {
+    q: 'Does this tool work on iPhone (iOS), Android, and PC?',
+    a: 'Yes! Free Instagram Video Downloader works directly inside Safari, Chrome, Brave, Edge, and Firefox on iPhone, iPad, Android phones, Mac, and Windows PCs without installing any app or browser extension.'
+  },
+  {
+    q: 'Can I download Reels or videos from private Instagram accounts?',
+    a: 'No. To respect user privacy and platform security, our tool only processes links from public Instagram accounts. Private or restricted posts cannot be accessed.'
+  },
+  {
+    q: 'Where do my downloaded Instagram videos get saved?',
+    a: 'All MP4 videos and JPG photos are saved directly into the "Downloads" folder on your computer or phone, and appear automatically in your mobile gallery or Files app.'
+  },
+  {
+    q: 'Do you store copies of the Reels or links I download?',
+    a: 'Never. We do not keep download history or store any user videos on our servers. Every file is streamed in real time directly to your device.'
+  }
+];
+
 export default function App() {
   const [urlInput, setUrlInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
-  const [activeSlideIndex, setActiveSlideIndex] = useState(0);
-  const [downloadingServer, setDownloadingServer] = useState(null);
-  const [activeNav, setActiveNav] = useState('Reels HD');
-  const [history, setHistory] = useState([]);
+  const [downloadingId, setDownloadingId] = useState(null);
+  const [downloadProgress, setDownloadProgress] = useState(0);
+  const [activeModal, setActiveModal] = useState(null);
+  const [openFaqIndex, setOpenFaqIndex] = useState(0);
 
   const extractorRef = useRef(null);
   const resultSectionRef = useRef(null);
   const howItWorksRef = useRef(null);
   const inputRef = useRef(null);
 
-  // Load saved history and dynamically inject btch-downloader browser bundle for client-side fallback
   useEffect(() => {
-    try {
-      const savedHistory = localStorage.getItem('instavault_history_v2');
-      if (savedHistory) setHistory(JSON.parse(savedHistory));
-    } catch (e) {
-      // ignore
-    }
-
     if (!document.getElementById('btch-sdk-script')) {
       const script = document.createElement('script');
       script.id = 'btch-sdk-script';
@@ -73,25 +172,13 @@ export default function App() {
     }
   }, []);
 
-  const saveToHistory = (item) => {
-    try {
-      setHistory((prev) => {
-        const updated = [item, ...prev.filter((h) => h.shortcode !== item.shortcode)].slice(0, 6);
-        localStorage.setItem('instavault_history_v2', JSON.stringify(updated));
-        return updated;
-      });
-    } catch (e) {
-      // ignore
-    }
-  };
-
   // ==========================================
   // MULTI-SERVER INSTAGRAM EXTRACTION ENGINE
   // ==========================================
   const fetchLiveInstagramMedia = async (parsed) => {
     const { shortcode, type, cleanUrl } = parsed;
 
-    // 1. PRIMARY ENGINE: Call Your Vercel Backend (/api/instagram)
+    // 1. PRIMARY ENGINE: Vercel Backend (/api/instagram)
     try {
       const apiRes = await fetch(
         `/api/instagram?shortcode=${encodeURIComponent(shortcode)}&type=${encodeURIComponent(type)}`
@@ -105,21 +192,19 @@ export default function App() {
             const secondaryStream = item.server2Url || primaryStream;
             return {
               index: idx,
+              id: `ig-${shortcode}-${idx}`,
               type: isVid ? 'video' : 'photo',
-              isEmbedFallback: false,
-              thumbnail: item.thumbnail || primaryStream,
+              thumbnail: item.thumbnail || (!isVid ? primaryStream : ''),
               previewUrl: primaryStream,
-              server1Url: primaryStream,
-              server2Url: secondaryStream
+              downloadUrl: secondaryStream || primaryStream,
+              ext: isVid ? 'MP4' : 'JPG'
             };
           });
 
           return {
             shortcode,
             postType: mediaItems.length > 1 ? 'CAROUSEL' : type.toUpperCase(),
-            authorName: data.authorName || `@${data.authorHandle}`,
             authorHandle: data.authorHandle || 'instagram',
-            caption: data.caption || `Instagram ${type.toUpperCase()} (#${shortcode})`,
             mediaItems
           };
         }
@@ -128,7 +213,7 @@ export default function App() {
       // Continue to Engine 2
     }
 
-    // 2. ENGINE 2: Client-Side btch-downloader SDK (if loaded in browser)
+    // 2. ENGINE 2: Client-Side btch-downloader SDK
     try {
       const btch = window.btch || window.btchDownloader;
       if (btch && typeof btch.igdl === 'function') {
@@ -137,20 +222,18 @@ export default function App() {
         if (Array.isArray(list) && list.length > 0 && list[0]?.url) {
           const mediaItems = list.map((item, idx) => ({
             index: idx,
+            id: `ig-${shortcode}-${idx}`,
             type: 'video',
-            isEmbedFallback: false,
-            thumbnail: item.thumbnail || item.wm || item.url,
+            thumbnail: item.thumbnail || '',
             previewUrl: item.url,
-            server1Url: item.url,
-            server2Url: list[1]?.url || item.url
+            downloadUrl: list[1]?.url || item.url,
+            ext: 'MP4'
           }));
 
           return {
             shortcode,
             postType: type.toUpperCase(),
-            authorName: 'Instagram Reel',
             authorHandle: 'instagram',
-            caption: `Instagram ${type.toUpperCase()} (#${shortcode})`,
             mediaItems
           };
         }
@@ -190,7 +273,6 @@ export default function App() {
         .replace(/\\\//g, '/')
         .replace(/&amp;/g, '&');
 
-    let fallbackThumbnail = null;
     let fallbackHandle = 'instagram';
 
     for (const r of responses) {
@@ -224,34 +306,31 @@ export default function App() {
       const uniqueVideos = [...new Set(videos)].filter((u) => u.startsWith('http'));
       const uniqueImages = [...new Set(images)].filter((u) => u.startsWith('http'));
 
-      if (uniqueImages.length > 0 && !fallbackThumbnail) {
-        fallbackThumbnail = uniqueImages[0];
-      }
-
       if (uniqueVideos.length > 0 || (type === 'p' && uniqueImages.length > 0)) {
+        const isVid = uniqueVideos.length > 0;
         const primaryUrl = uniqueVideos[0] || uniqueImages[0];
         return {
           shortcode,
           postType: type.toUpperCase(),
-          authorName: `@${fallbackHandle}`,
           authorHandle: fallbackHandle,
-          caption: `Instagram ${type.toUpperCase()} (#${shortcode})`,
           mediaItems: [
             {
               index: 0,
-              type: uniqueVideos.length > 0 ? 'video' : 'photo',
-              isEmbedFallback: false,
-              thumbnail: uniqueImages[0] || primaryUrl,
+              id: `ig-${shortcode}-0`,
+              type: isVid ? 'video' : 'photo',
+              thumbnail: uniqueImages[0] || (!isVid ? primaryUrl : ''),
               previewUrl: primaryUrl,
-              server1Url: primaryUrl,
-              server2Url: uniqueVideos[1] || primaryUrl
+              downloadUrl: uniqueVideos[1] || primaryUrl,
+              ext: isVid ? 'MP4' : 'JPG'
             }
           ]
         };
       }
     }
 
-    throw new Error('Could not extract this link. Please make sure the Instagram Reel is public and try again.');
+    throw new Error(
+      'Could not extract this link. Please make sure the Instagram Reel or post is public and try again.'
+    );
   };
 
   const handleExtract = async (e, customUrl) => {
@@ -261,7 +340,7 @@ export default function App() {
 
     const parsed = parseInstagramUrl(targetUrl);
     if (!parsed) {
-      setError('Please paste a valid Instagram Reel or Video link (e.g. https://www.instagram.com/reel/...)');
+      setError('Please paste a valid Instagram link (e.g. https://www.instagram.com/reel/...)');
       return;
     }
 
@@ -269,20 +348,16 @@ export default function App() {
     try {
       const data = await fetchLiveInstagramMedia(parsed);
       setResult(data);
-      setActiveSlideIndex(0);
-      saveToHistory(data);
-      setUrlInput(''); // Auto-clear input once ready, just like fastvideosave.net
       setTimeout(() => {
-        resultSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        resultSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 150);
     } catch (err) {
-      setError(err.message || "Couldn't download this link. Make sure the Reel is public.");
+      setError(err.message || "Couldn't extract this link. Make sure the post is public.");
     } finally {
       setLoading(false);
     }
   };
 
-  // Auto-submit immediately when user pastes a valid Instagram URL (fastvideosave.net behavior)
   const handleInputChange = (e) => {
     const val = e.target.value;
     setUrlInput(val);
@@ -310,40 +385,76 @@ export default function App() {
   };
 
   // ==========================================================
-  // DIRECT DOWNLOAD HANDLER (USES WORKING SERVER 2 LOGIC)
+  // DIRECT STREAM DOWNLOAD HANDLER WITH PROGRESS (SAFARI SAFE)
   // ==========================================================
-  const handleServerDownload = (targetStreamUrl) => {
+  const handleDownloadFile = async (mediaItem) => {
+    const targetStreamUrl = mediaItem?.downloadUrl || mediaItem?.previewUrl;
     if (!targetStreamUrl) return;
-    setDownloadingServer(true);
 
-    const ext = currentMedia?.type === 'photo' ? 'jpg' : 'mp4';
-    const cleanFileName = `Instagram_Reel_${result?.shortcode || 'video'}.${ext}`;
+    setDownloadingId(mediaItem.id);
+    setDownloadProgress(20);
 
-    const directProxyHref = `/api/instagram?downloadUrl=${encodeURIComponent(
+    const ext = mediaItem.type === 'photo' ? 'jpg' : 'mp4';
+    const cleanFilename = `Free_Instagram_Video_${result?.shortcode || 'media'}.${ext}`;
+    const proxyUrl = `/api/instagram?downloadUrl=${encodeURIComponent(
       targetStreamUrl
-    )}&filename=${encodeURIComponent(cleanFileName)}`;
-    const a = document.createElement('a');
-    a.href = directProxyHref;
-    a.download = cleanFileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    )}&filename=${encodeURIComponent(cleanFilename)}`;
 
-    setTimeout(() => {
-      setDownloadingServer(null);
-    }, 800);
+    try {
+      const response = await fetch(proxyUrl);
+      if (!response.ok) throw new Error('Proxy stream fallback');
+
+      const contentLength = response.headers.get('content-length');
+      const total = contentLength ? parseInt(contentLength, 10) : 0;
+      let loaded = 0;
+
+      if (response.body) {
+        const reader = response.body.getReader();
+        const chunks = [];
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          loaded += value.length;
+          if (total) {
+            setDownloadProgress(Math.min(98, Math.round((loaded / total) * 100)));
+          } else {
+            setDownloadProgress((prev) => Math.min(95, prev + 15));
+          }
+        }
+
+        const blob = new Blob(chunks, {
+          type: mediaItem.type === 'photo' ? 'image/jpeg' : 'video/mp4'
+        });
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = cleanFilename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+        setDownloadProgress(100);
+      } else {
+        window.location.assign(proxyUrl);
+      }
+    } catch {
+      window.location.assign(proxyUrl);
+    } finally {
+      setTimeout(() => {
+        setDownloadingId(null);
+        setDownloadProgress(0);
+      }, 600);
+    }
   };
-
-  const currentMedia =
-    result?.mediaItems?.[activeSlideIndex] || result?.mediaItems?.[0];
 
   return (
     <div className="min-h-screen bg-[#1F3D2B] text-[#E8DCC4] font-sans selection:bg-[#8B5CF6] selection:text-white overflow-x-hidden">
       {/* ================================================================= */}
       {/* HERO SECTION WITH FERNWOOD DOT MATRIX + SAND BEIGE HORIZON MIST   */}
       {/* ================================================================= */}
-      <section className="relative min-h-[84vh] flex flex-col justify-between overflow-hidden">
-        {/* Subtle Dot Matrix Pattern Overlay */}
+      <section className="relative min-h-[82vh] flex flex-col justify-between overflow-hidden">
         <div
           className="pointer-events-none absolute inset-0 opacity-25"
           style={{
@@ -352,13 +463,11 @@ export default function App() {
           }}
         />
 
-        {/* Subtle Electric Purple Ambient Glow behind headline */}
         <div
           className="pointer-events-none absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[560px] h-[260px] rounded-full blur-[130px] opacity-20"
           style={{ background: '#8B5CF6' }}
         />
 
-        {/* Soft Misty Horizon Fade into Sand Beige at the bottom */}
         <div
           className="pointer-events-none absolute inset-x-0 bottom-0 h-72"
           style={{
@@ -367,8 +476,8 @@ export default function App() {
           }}
         />
 
-        {/* TOP NAVIGATION BAR */}
-        <header className="relative z-20 max-w-7xl w-full mx-auto px-6 pt-7 flex items-center justify-between">
+        {/* CLEAN TOP HEADER */}
+        <header className="relative z-20 max-w-6xl w-full mx-auto px-6 pt-7 flex items-center justify-between">
           <a
             href="#top"
             onClick={(e) => {
@@ -383,36 +492,9 @@ export default function App() {
               <Sparkles className="w-3.5 h-3.5 text-[#8B5CF6]" />
             </span>
             <span className="font-bold tracking-tight text-lg text-[#E8DCC4]">
-              Free Insta Video Downloader
+              Free Instagram Video Downloader
             </span>
           </a>
-
-          <nav className="hidden md:flex items-center gap-1 p-1.5 rounded-full bg-[#2E523B]/80 backdrop-blur-md border border-[#E8DCC4]/15 shadow-lg">
-            {['Reels HD', 'Videos', 'Photos 4K', 'Carousels', 'How it works'].map((item) => {
-              const active = activeNav === item;
-              return (
-                <button
-                  key={item}
-                  onClick={() => {
-                    setActiveNav(item);
-                    if (item === 'How it works') {
-                      howItWorksRef.current?.scrollIntoView({ behavior: 'smooth' });
-                    } else {
-                      extractorRef.current?.scrollIntoView({ behavior: 'smooth' });
-                      inputRef.current?.focus();
-                    }
-                  }}
-                  className={`px-4 py-1.5 rounded-full text-xs font-medium transition-all cursor-pointer ${
-                    active
-                      ? 'bg-[#E8DCC4]/20 text-[#E8DCC4] shadow-xs'
-                      : 'text-[#E8DCC4]/75 hover:text-[#E8DCC4]'
-                  }`}
-                >
-                  {item}
-                </button>
-              );
-            })}
-          </nav>
 
           <button
             type="button"
@@ -430,14 +512,14 @@ export default function App() {
           className="relative z-20 max-w-4xl w-full mx-auto px-6 pt-14 pb-28 text-center flex flex-col items-center"
         >
           <h1 className="text-4xl sm:text-6xl md:text-[64px] font-bold tracking-tight text-[#E8DCC4] leading-[1.08] max-w-3xl">
-            Instagram Reel Download.
+            Instagram Video Download
           </h1>
 
           <p className="mt-5 text-base sm:text-lg text-[#E8DCC4]/85 max-w-xl leading-relaxed font-normal">
-            Download high quality insta reels and videos with one click
+            just paste the link and download in highest quality with one click
           </p>
 
-          {/* FASTVIDEOSAVE-STYLE AUTO-SUBMIT INPUT BAR */}
+          {/* AUTO-SUBMIT INPUT BAR */}
           <form
             onSubmit={(e) => handleExtract(e)}
             className={`mt-9 w-full max-w-2xl bg-[#162D1F]/95 backdrop-blur-md border ${
@@ -449,9 +531,24 @@ export default function App() {
               type="text"
               value={urlInput}
               onChange={handleInputChange}
-              placeholder="Paste link here..."
+              placeholder="Paste Instagram link here..."
               className="w-full bg-transparent px-5 py-2.5 text-sm text-[#E8DCC4] placeholder-[#E8DCC4]/45 focus:outline-none"
             />
+
+            {urlInput && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUrlInput('');
+                  setError('');
+                  setResult(null);
+                  inputRef.current?.focus();
+                }}
+                className="px-3 py-1.5 mr-1 rounded-full text-xs font-semibold text-[#E8DCC4]/75 hover:text-[#E8DCC4] hover:bg-[#E8DCC4]/10 transition cursor-pointer shrink-0"
+              >
+                Clear
+              </button>
+            )}
 
             {loading ? (
               <div className="shrink-0 px-6 py-3 rounded-full bg-[#8B5CF6] text-white font-semibold text-xs sm:text-sm flex items-center gap-2 shadow-md">
@@ -473,7 +570,7 @@ export default function App() {
                 <ClipboardPaste className="w-4 h-4 text-[#8B5CF6]" />
                 <div className="text-left leading-tight">
                   <div className="font-bold text-xs sm:text-sm">
-                    {urlInput.trim() ? 'Download Reel' : 'Paste link'}
+                    {urlInput.trim() ? 'Download' : 'Paste link'}
                   </div>
                   <div className="text-[10px] text-[#1F3D2B]/70 font-medium">auto-submit</div>
                 </div>
@@ -493,77 +590,59 @@ export default function App() {
       </section>
 
       {/* ================================================================= */}
-      {/* SAND BEIGE SURFACE SECTION: FASTVIDEOSAVE-STYLE RESULT CARD       */}
+      {/* SAND BEIGE SURFACE SECTION: MEDIA CARD, SEO GUIDE & FAQ           */}
       {/* ================================================================= */}
       <main className="bg-[#E8DCC4] text-[#1F3D2B] relative z-20 pb-24 pt-4">
         <div ref={resultSectionRef} className="max-w-5xl mx-auto px-6">
-          {/* CENTERED VERTICAL VIDEO CARD WITH SERVER 1 & SERVER 2 BUTTONS (EXACT REFERENCE MATCH) */}
-          {result && currentMedia && (
-            <div className="-mt-20 mb-16 flex justify-center">
-              <div className="w-full max-w-[380px] rounded-3xl bg-[#1F3D2B] text-[#E8DCC4] p-5 shadow-2xl border border-[#E8DCC4]/20 flex flex-col items-center">
-                {/* Carousel Switcher if multiple slides */}
-                {result.mediaItems.length > 1 && (
-                  <div className="mb-3 flex flex-wrap items-center justify-center gap-1.5">
-                    {result.mediaItems.map((m, idx) => (
+          {result && result.mediaItems?.length > 0 && (
+            <div className="-mt-20 mb-14">
+              <div
+                className={`grid gap-6 justify-center ${
+                  result.mediaItems.length === 1
+                    ? 'grid-cols-1 max-w-[380px] mx-auto'
+                    : 'grid-cols-1 md:grid-cols-2 max-w-4xl mx-auto'
+                }`}
+              >
+                {result.mediaItems.map((mediaItem, itemIdx) => (
+                  <div
+                    key={mediaItem.id}
+                    className="w-full rounded-3xl bg-[#1F3D2B] text-[#E8DCC4] p-5 shadow-2xl border border-[#E8DCC4]/20 flex flex-col items-center"
+                  >
+                    {result.mediaItems.length > 1 && (
+                      <div className="mb-3 self-start px-3 py-1 rounded-full bg-[#8B5CF6]/20 border border-[#8B5CF6]/40 text-xs font-semibold text-[#E8DCC4]">
+                        Media #{itemIdx + 1} ({mediaItem.type.toUpperCase()})
+                      </div>
+                    )}
+
+                    <div className="w-full rounded-2xl overflow-hidden bg-black border border-[#E8DCC4]/15 aspect-[9/14] max-h-[420px] relative flex items-center justify-center shadow-inner">
+                      <MediaPreviewPlayer mediaItem={mediaItem} />
+                    </div>
+
+                    <div className="mt-4 w-full">
                       <button
-                        key={m.index}
-                        onClick={() => setActiveSlideIndex(idx)}
-                        className={`px-3 py-1 rounded-full text-xs font-semibold transition cursor-pointer ${
-                          activeSlideIndex === idx
-                            ? 'bg-[#8B5CF6] text-white'
-                            : 'bg-[#E8DCC4]/10 text-[#E8DCC4]/75 hover:text-[#E8DCC4]'
-                        }`}
+                        type="button"
+                        onClick={() => handleDownloadFile(mediaItem)}
+                        disabled={downloadingId === mediaItem.id}
+                        className="w-full py-3.5 px-5 rounded-xl bg-[#8B5CF6] hover:bg-[#7c4dff] text-white font-bold text-xs sm:text-sm tracking-wide uppercase transition flex items-center justify-center gap-2.5 shadow-lg cursor-pointer disabled:opacity-60"
                       >
-                        #{idx + 1}
+                        {downloadingId === mediaItem.id ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>DOWNLOADING... {downloadProgress}%</span>
+                          </>
+                        ) : (
+                          <>
+                            <Download className="w-4 h-4" />
+                            <span>DOWNLOAD</span>
+                          </>
+                        )}
                       </button>
-                    ))}
+                    </div>
                   </div>
-                )}
+                ))}
+              </div>
 
-                {/* Vertical 9:16 Video / Photo Preview Player */}
-                <div className="w-full rounded-2xl overflow-hidden bg-black border border-[#E8DCC4]/15 aspect-[9/15] max-h-[430px] relative flex items-center justify-center shadow-inner">
-                  {currentMedia.type === 'video' ? (
-                    <video
-                      key={currentMedia.previewUrl}
-                      src={currentMedia.previewUrl}
-                      poster={currentMedia.thumbnail}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <img
-                      src={currentMedia.previewUrl}
-                      alt="Instagram media preview"
-                      className="w-full h-full object-contain"
-                    />
-                  )}
-                </div>
-
-                {/* SINGLE CLEAN DOWNLOAD BUTTON (POWERED BY SERVER 2 LOGIC) */}
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleServerDownload(currentMedia.server2Url || currentMedia.server1Url)
-                  }
-                  disabled={downloadingServer !== null}
-                  className="mt-4 w-full py-3.5 px-5 rounded-xl bg-[#8B5CF6] hover:bg-[#7c4dff] text-white font-bold text-xs sm:text-sm tracking-wider uppercase transition flex items-center justify-center gap-2 shadow-lg cursor-pointer disabled:opacity-60"
-                >
-                  {downloadingServer ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>STARTING DOWNLOAD...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Download className="w-4 h-4" />
-                      <span>DOWNLOAD</span>
-                    </>
-                  )}
-                </button>
-
-                {/* Download Again Reset Link */}
+              <div className="mt-6 text-center">
                 <button
                   type="button"
                   onClick={() => {
@@ -573,10 +652,10 @@ export default function App() {
                     extractorRef.current?.scrollIntoView({ behavior: 'smooth' });
                     setTimeout(() => inputRef.current?.focus(), 300);
                   }}
-                  className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-[#E8DCC4]/80 hover:text-[#E8DCC4] underline underline-offset-4 transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-[#1F3D2B] text-[#E8DCC4] text-xs font-semibold hover:bg-[#284d37] transition shadow-md cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5 text-[#8B5CF6]" />
-                  <span>Download Again</span>
+                  <span>Download Another Reel or Photo</span>
                 </button>
               </div>
             </div>
@@ -590,11 +669,11 @@ export default function App() {
                   → Minimalist Workflow
                 </span>
                 <h2 className="text-3xl sm:text-4xl font-bold tracking-tight text-[#1F3D2B] mt-1">
-                  Steps to Download Reels From Instagram.
+                  Steps for Free Instagram Video Download.
                 </h2>
               </div>
               <p className="text-sm text-[#1F3D2B]/75 max-w-md">
-                Original quality without watermark or logo. Save Reels videos directly to your phone gallery or computer in seconds.
+                Original quality without watermark. Save Reels, videos, carousels, and photos in highest resolution directly to your device.
               </p>
             </div>
 
@@ -604,9 +683,9 @@ export default function App() {
                   01
                 </div>
                 <div>
-                  <h3 className="text-lg font-bold text-[#E8DCC4]">Copy Link of the Video</h3>
+                  <h3 className="text-lg font-bold text-[#E8DCC4]">Copy Link</h3>
                   <p className="text-xs text-[#E8DCC4]/75 mt-2 leading-relaxed">
-                    Open Instagram, tap the Share icon on any public Reel or Video, and tap Copy Link.
+                    Tap Share on any public Instagram Reel, video, or post and copy the link.
                   </p>
                 </div>
               </div>
@@ -618,7 +697,7 @@ export default function App() {
                 <div>
                   <h3 className="text-lg font-bold text-[#E8DCC4]">Paste Link (Auto-Submit)</h3>
                   <p className="text-xs text-[#E8DCC4]/75 mt-2 leading-relaxed">
-                    Tap Paste link above. Our auto-submit engine fetches the HD video stream right away.
+                    Paste the link in the box above. Videos and photos load automatically.
                   </p>
                 </div>
               </div>
@@ -628,75 +707,314 @@ export default function App() {
                   03
                 </div>
                 <div>
-                  <h3 className="text-lg font-bold text-[#E8DCC4]">Tap Download</h3>
+                  <h3 className="text-lg font-bold text-[#E8DCC4]">One-Click Download</h3>
                   <p className="text-xs text-[#E8DCC4]/75 mt-2 leading-relaxed">
-                    Save the original Full HD MP4 directly into your device Downloads or Gallery.
+                    Tap the Download button to save the highest original quality MP4 or photo directly to your device.
                   </p>
                 </div>
               </div>
             </div>
           </div>
 
-          {/* RECENT EXTRACTIONS */}
-          {history.length > 0 && (
-            <div className="mt-14 pt-10 border-t border-[#1F3D2B]/15">
-              <div className="flex items-center justify-between mb-4">
-                <span className="text-xs font-bold uppercase tracking-wider text-[#1F3D2B]/70">
-                  Recent Instagram Downloads
-                </span>
-                <button
-                  onClick={() => {
-                    setHistory([]);
-                    localStorage.removeItem('instavault_history_v2');
-                  }}
-                  className="text-xs text-[#1F3D2B]/60 hover:text-[#1F3D2B] flex items-center gap-1 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" /> Clear
-                </button>
+          {/* SEO PLATFORM GUIDE SECTION */}
+          <div className="pt-12 grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="p-7 rounded-3xl bg-[#1F3D2B] text-[#E8DCC4] shadow-lg space-y-4">
+              <div className="flex items-center gap-2.5 text-[#8B5CF6]">
+                <Smartphone className="w-5 h-5" />
+                <span className="text-xs font-bold uppercase tracking-wider">Mobile Guide</span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                {history.map((item) => (
-                  <button
-                    key={item.shortcode}
-                    onClick={() => {
-                      setResult(item);
-                      setActiveSlideIndex(0);
-                      resultSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    }}
-                    className="p-3 rounded-2xl bg-[#1F3D2B]/5 hover:bg-[#1F3D2B]/10 border border-[#1F3D2B]/15 text-left flex items-center gap-3 transition cursor-pointer"
-                  >
-                    <img
-                      src={item.mediaItems[0]?.thumbnail}
-                      alt=""
-                      className="w-12 h-12 rounded-xl object-cover shrink-0 bg-[#1F3D2B]"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold text-[#1F3D2B] truncate">
-                        Reel #{item.shortcode}
-                      </p>
-                      <p className="text-[11px] text-[#1F3D2B]/70 truncate">{item.caption}</p>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-[#8B5CF6] shrink-0" />
-                  </button>
-                ))}
-              </div>
+              <h3 className="text-xl font-bold text-[#E8DCC4]">
+                Download Instagram Reels on iPhone &amp; Android
+              </h3>
+              <p className="text-xs text-[#E8DCC4]/75 leading-relaxed">
+                Instagram does not let you save other creators&apos; Reels directly to your phone camera roll without watermarks. With <strong>Free Instagram Video Downloader</strong>, open Instagram on your iPhone or Android phone, tap the <strong>Share</strong> icon on any public Reel, and choose <strong>Copy Link</strong>. Paste it into our box above and tap <strong>Download</strong> to save the clean MP4 straight to your device.
+              </p>
+              <ul className="space-y-2 pt-1 text-xs text-[#E8DCC4]/85">
+                <li className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#8B5CF6] shrink-0" />
+                  <span>Full HD 1080p MP4 Reels with crisp original audio</span>
+                </li>
+                <li className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#8B5CF6] shrink-0" />
+                  <span>Works directly in Safari and Chrome with zero apps needed</span>
+                </li>
+              </ul>
             </div>
-          )}
+
+            <div className="p-7 rounded-3xl bg-[#1F3D2B] text-[#E8DCC4] shadow-lg space-y-4">
+              <div className="flex items-center gap-2.5 text-[#8B5CF6]">
+                <Monitor className="w-5 h-5" />
+                <span className="text-xs font-bold uppercase tracking-wider">Desktop &amp; Web Utility</span>
+              </div>
+              <h3 className="text-xl font-bold text-[#E8DCC4]">
+                Why Use FreeInstagramVideoDownloader.com?
+              </h3>
+              <p className="text-xs text-[#E8DCC4]/75 leading-relaxed">
+                Many online Reel savers compress video quality or bounce you across pop-up redirect pages. Our multi-server extraction engine resolves the highest bitrate MP4 and high-resolution JPG streams in milliseconds—with auto-submit on paste and direct server-side streaming so your file downloads cleanly in one tap.
+              </p>
+              <ul className="space-y-2 pt-1 text-xs text-[#E8DCC4]/85">
+                <li className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#8B5CF6] shrink-0" />
+                  <span>Supports Reels, IGTV videos, single posts, and carousel slides</span>
+                </li>
+                <li className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#8B5CF6] shrink-0" />
+                  <span>100% free, no watermark, and no Instagram login required</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          {/* INTERACTIVE FAQ ACCORDION */}
+          <div className="pt-14">
+            <div className="mb-8">
+              <span className="text-xs font-semibold uppercase tracking-widest text-[#8B5CF6]">
+                → Help &amp; Support
+              </span>
+              <h2 className="text-3xl sm:text-4xl font-bold tracking-tight text-[#1F3D2B] mt-1">
+                Frequently Asked Questions.
+              </h2>
+            </div>
+
+            <div className="space-y-3">
+              {FAQ_ITEMS.map((item, idx) => {
+                const isOpen = openFaqIndex === idx;
+                return (
+                  <div
+                    key={idx}
+                    className="rounded-2xl bg-[#1F3D2B] text-[#E8DCC4] border border-[#1F3D2B]/15 overflow-hidden shadow-md"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setOpenFaqIndex(isOpen ? -1 : idx)}
+                      className="w-full px-6 py-4 text-left flex items-center justify-between gap-4 cursor-pointer hover:bg-[#264934] transition"
+                    >
+                      <span className="font-bold text-sm sm:text-base text-[#E8DCC4]">
+                        {item.q}
+                      </span>
+                      <ChevronDown
+                        className={`w-4 h-4 text-[#8B5CF6] shrink-0 transition-transform duration-200 ${
+                          isOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                    {isOpen && (
+                      <div className="px-6 pb-5 pt-1 text-xs sm:text-sm text-[#E8DCC4]/75 leading-relaxed border-t border-[#E8DCC4]/10">
+                        {item.a}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </main>
 
-      {/* MINIMAL FOOTER */}
-      <footer className="bg-[#1F3D2B] text-[#E8DCC4]/70 border-t border-[#E8DCC4]/10 py-8 px-6 text-xs">
-        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-[#8B5CF6]" />
-            <span className="font-semibold text-[#E8DCC4]">Free Insta Video Downloader</span>
+      {/* ================================================================= */}
+      {/* PROFESSIONAL GLOBAL-BRAND FOOTER & LEGAL COMPLIANCE               */}
+      {/* ================================================================= */}
+      <footer className="bg-[#1F3D2B] text-[#E8DCC4]/80 border-t border-[#E8DCC4]/15 pt-14 pb-10 px-6 text-xs">
+        <div className="max-w-5xl mx-auto">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-10 pb-10 border-b border-[#E8DCC4]/10">
+            <div className="md:col-span-6 space-y-3">
+              <div className="flex items-center gap-2.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#8B5CF6]" />
+                <span className="font-bold text-base text-[#E8DCC4]">
+                  Free Instagram Video Downloader
+                </span>
+              </div>
+              <p className="text-[#E8DCC4]/65 leading-relaxed max-w-md">
+                Our platform operates strictly as a real-time media indexing tool. We never store, archive, or host third-party videos or images on our infrastructure—every file is fetched in real time directly from official public content delivery networks (CDNs) to your device.
+              </p>
+              <p className="text-[#E8DCC4]/50 text-[11px]">
+                &copy; {new Date().getFullYear()} Free Instagram Video Downloader. All rights reserved.
+              </p>
+            </div>
+
+            <div className="md:col-span-3 space-y-2.5">
+              <h4 className="font-bold text-[#E8DCC4] uppercase tracking-wider text-[11px]">
+                Links
+              </h4>
+              <ul className="space-y-2 text-[#E8DCC4]/70">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveModal(null);
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="hover:text-[#E8DCC4] transition cursor-pointer"
+                  >
+                    Home
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setActiveModal('about')}
+                    className="hover:text-[#E8DCC4] transition cursor-pointer"
+                  >
+                    About
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setActiveModal('privacy')}
+                    className="hover:text-[#E8DCC4] transition cursor-pointer"
+                  >
+                    Privacy Policy
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            <div className="md:col-span-3 space-y-2.5">
+              <h4 className="font-bold text-[#E8DCC4] uppercase tracking-wider text-[11px]">
+                Related Sites
+              </h4>
+              <ul className="space-y-2 text-[#E8DCC4]/70">
+                <li>
+                  <a
+                    href="https://freetwittervideodownloader.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hover:text-[#8B5CF6] transition flex items-center gap-1.5"
+                  >
+                    <span>Free Twitter Video Downloader</span>
+                  </a>
+                </li>
+              </ul>
+            </div>
           </div>
-          <p className="text-[#E8DCC4]/55">
-            Independent web utility. Not affiliated with Instagram or Meta Platforms, Inc.
-          </p>
+
+          <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-[#E8DCC4]/50 text-[11px]">
+            <span>Independent web utility. Not affiliated with Instagram or Meta Platforms, Inc.</span>
+            <button
+              type="button"
+              onClick={() => setActiveModal('privacy')}
+              className="hover:text-[#E8DCC4] underline transition cursor-pointer"
+            >
+              View Full Privacy Policy &amp; Terms
+            </button>
+          </div>
         </div>
       </footer>
+
+      {/* ================================================================= */}
+      {/* CLEAN PRIVACY POLICY & ABOUT MODAL                                */}
+      {/* ================================================================= */}
+      {activeModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#1F3D2B] border border-[#E8DCC4]/25 text-[#E8DCC4] rounded-3xl max-w-2xl w-full max-h-[82vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="px-6 py-4 bg-[#162D1F] border-b border-[#E8DCC4]/15 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#8B5CF6]" />
+                <h3 className="font-bold text-sm sm:text-base">
+                  {activeModal === 'privacy'
+                    ? 'Privacy Policy & Terms of Use'
+                    : 'About Free Instagram Video Downloader'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveModal(null)}
+                className="p-1.5 rounded-full hover:bg-[#E8DCC4]/10 text-[#E8DCC4]/70 hover:text-[#E8DCC4] transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-4 text-xs leading-relaxed text-[#E8DCC4]/80">
+              {activeModal === 'privacy' ? (
+                <>
+                  <p>
+                    This Privacy &amp; Data Protection Notice explains how{' '}
+                    <strong>Free Instagram Video Downloader</strong> handles visitor data when you
+                    access or use our web application.
+                  </p>
+
+                  <h4 className="font-bold text-sm text-[#E8DCC4] pt-2">
+                    1. Anonymous Technical Telemetry
+                  </h4>
+                  <p>
+                    We do not require user registration or collect personal identity details. When
+                    you visit our website, standard non-identifiable technical metadata—such as
+                    device category, browser version, operating system, and general regional
+                    analytics—may be processed automatically to maintain server speed and
+                    reliability.
+                  </p>
+
+                  <h4 className="font-bold text-sm text-[#E8DCC4] pt-2">
+                    2. Cookies &amp; Advertising Partners
+                  </h4>
+                  <p>
+                    Our web application may utilize essential browser storage and third-party
+                    advertising cookies to keep the service free of charge. You can disable or
+                    clear cookies at any time through your browser settings without losing access
+                    to our core download tools.
+                  </p>
+
+                  <h4 className="font-bold text-sm text-[#E8DCC4] pt-2">
+                    3. Purpose of Data Processing
+                  </h4>
+                  <ul className="list-disc pl-5 space-y-1.5">
+                    <li>
+                      <strong>Service Delivery:</strong> Processing public post links you submit in
+                      real time to locate direct media streams.
+                    </li>
+                    <li>
+                      <strong>Performance Optimization:</strong> Monitoring error rates and load
+                      times to keep media extraction fast across mobile and desktop devices.
+                    </li>
+                  </ul>
+
+                  <h4 className="font-bold text-sm text-[#E8DCC4] pt-2">
+                    4. Intellectual Property &amp; Direct CDN Streaming
+                  </h4>
+                  <p>
+                    We do not host, cache, or redistribute copyrighted media on our servers. All
+                    video and photo streams are delivered directly from the original platform&apos;s
+                    public CDN servers to the end user&apos;s browser. Users are solely responsible
+                    for ensuring they have the right to save and use any downloaded content for
+                    personal or authorized purposes.
+                  </p>
+
+                  <h4 className="font-bold text-sm text-[#E8DCC4] pt-2">5. Consent to Terms</h4>
+                  <p>
+                    By using this web tool, you agree to the practices described in this notice and
+                    our terms of service. If you do not agree, please discontinue use of the
+                    website.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p>
+                    <strong>Free Instagram Video Downloader</strong> is an independent web utility
+                    built to help users save public Reels, videos, carousels, and high-resolution
+                    images in their original unwatermarked quality.
+                  </p>
+                  <p>
+                    We never store media on our servers or require account logins—every download
+                    streams directly from the source CDN to your device.
+                  </p>
+                </>
+              )}
+            </div>
+
+            <div className="px-6 py-3.5 bg-[#162D1F] border-t border-[#E8DCC4]/15 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setActiveModal(null)}
+                className="px-5 py-2 rounded-full bg-[#8B5CF6] text-white font-semibold text-xs hover:bg-[#7c4dff] transition cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

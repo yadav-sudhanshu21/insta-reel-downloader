@@ -63,19 +63,46 @@ export default async function handler(req, res) {
     return res.status(200).end();
   }
 
-  const { shortcode, type = 'reel', downloadUrl, filename } = req.query;
+  const { shortcode, type = 'reel', downloadUrl, proxyImage, filename } = req.query;
+
+  // =========================================================================
+  // MODE 0: THUMBNAIL IMAGE PROXY (Fixes Safari Cross-Origin Blank Posters)
+  // =========================================================================
+  if (proxyImage) {
+    try {
+      const imgRes = await fetch(proxyImage, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+        }
+      });
+
+      if (!imgRes.ok) {
+        return res.status(imgRes.status).end();
+      }
+
+      const contentType = imgRes.headers.get('content-type') || 'image/jpeg';
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+
+      const buffer = Buffer.from(await imgRes.arrayBuffer());
+      return res.status(200).send(buffer);
+    } catch {
+      return res.status(502).end();
+    }
+  }
 
   // =========================================================================
   // MODE 1: DIRECT FILE DOWNLOAD STREAM PROXY (/api/instagram?downloadUrl=...)
-  // Forces the browser to save the .mp4/.jpg file directly to the device
   // =========================================================================
   if (downloadUrl) {
     try {
       const response = await fetch(downloadUrl, {
         headers: {
           'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-          Referer: 'https://www.instagram.com/'
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+          Accept: '*/*'
         }
       });
 
@@ -84,13 +111,17 @@ export default async function handler(req, res) {
       }
 
       const contentType = response.headers.get('content-type') || 'video/mp4';
-      const cleanName = filename || 'Instagram_Reel_HD.mp4';
+      const contentLength = response.headers.get('content-length');
+      const cleanName = (filename || 'Free_Instagram_Video_HD.mp4').replace(/[^a-zA-Z0-9._-]/g, '_');
 
       res.setHeader('Content-Type', contentType);
       res.setHeader('Content-Disposition', `attachment; filename="${cleanName}"`);
+      if (contentLength) {
+        res.setHeader('Content-Length', contentLength);
+      }
 
       const arrayBuffer = await response.arrayBuffer();
-      return res.send(Buffer.from(arrayBuffer));
+      return res.status(200).send(Buffer.from(arrayBuffer));
     } catch (err) {
       return res.redirect(downloadUrl);
     }
@@ -116,7 +147,7 @@ export default async function handler(req, res) {
 
   try {
     // =====================================================================
-    // SERVER ENGINE 1: FastDL / SaveF AjaxSearch API (Used by top downloaders)
+    // SERVER ENGINE 1: FastDL / SaveF AjaxSearch API
     // =====================================================================
     const ajaxEndpoints = [
       'https://fastdl.to/api/ajaxSearch',
@@ -178,7 +209,7 @@ export default async function handler(req, res) {
             if (dlLinks.length > 0) {
               const primaryVideo = dlLinks[0];
               const secondaryVideo = dlLinks[1] || dlLinks[0];
-              const thumb = thumbs[0] || primaryVideo;
+              const thumb = thumbs[0] || '';
 
               return res.status(200).json({
                 status: 'ok',
@@ -262,7 +293,7 @@ export default async function handler(req, res) {
                 type: 'video',
                 videoUrl: urls[0],
                 server2Url: urls[1] || urls[0],
-                thumbnail: imgs[0] || urls[0],
+                thumbnail: imgs[0] || '',
                 width: 1080,
                 height: 1920
               }
@@ -321,7 +352,7 @@ export default async function handler(req, res) {
                   type: 'video',
                   videoUrl: v,
                   server2Url: v,
-                  thumbnail: uniqueImages[i] || uniqueImages[0] || v,
+                  thumbnail: uniqueImages[i] || uniqueImages[0] || '',
                   width: 1080,
                   height: 1920
                 }))
@@ -369,7 +400,7 @@ export default async function handler(req, res) {
         pageHtml.match(/"csrf_token":"([^"]+)"/);
       const csrfToken = csrfMatch ? csrfMatch[1] : 'missing';
       const lsdMatch =
-        pageHtml.match(/\["LSD",\[\],\{"token":"([^"]+)"\}/) ||
+        pageHtml.match(/["LSD",[],\{"token":"([^"]+)"\}/) ||
         pageHtml.match(/name="lsd"\s+value="([^"]+)"/);
       const lsdToken = lsdMatch ? lsdMatch[1] : 'AVqbxe3J_YA';
 
@@ -446,7 +477,7 @@ export default async function handler(req, res) {
                   videoUrl: isVid ? stream : null,
                   imageUrl: !isVid ? stream : null,
                   server2Url: stream,
-                  thumbnail: media.display_url || stream,
+                  thumbnail: media.display_url || '',
                   width: media.dimensions?.width || 1080,
                   height: media.dimensions?.height || 1920
                 }
@@ -502,7 +533,7 @@ export default async function handler(req, res) {
                   type: 'video',
                   videoUrl: rawVideo,
                   server2Url: rawVideo,
-                  thumbnail: rawImage || rawVideo,
+                  thumbnail: rawImage || '',
                   width: 1080,
                   height: 1920
                 }
