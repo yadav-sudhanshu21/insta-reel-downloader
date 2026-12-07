@@ -94,21 +94,30 @@ function MediaPreviewPlayer({ mediaItem }) {
   const [thumbFailed, setThumbFailed] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
 
+  const rawThumb = mediaItem.thumbnail || mediaItem.previewUrl || "";
   const proxiedThumb =
-    mediaItem.thumbnail && mediaItem.thumbnail.startsWith('http')
-      ? `/api/instagram?proxyImage=${encodeURIComponent(mediaItem.thumbnail)}`
-      : '';
+    rawThumb && rawThumb.startsWith("http")
+      ? `/api/instagram?proxyImage=${encodeURIComponent(rawThumb)}`
+      : "";
 
-  if (mediaItem.type === 'photo') {
+  // PHOTO MODE: Clean image preview with NO play button and NO MP4 badge
+  if (mediaItem.type === "photo") {
     return (
-      <img
-        src={proxiedThumb || mediaItem.previewUrl}
-        alt="Free Instagram Video Download media"
-        className="w-full h-full object-contain"
-      />
+      <div className="w-full h-full relative flex items-center justify-center bg-[#162D1F] overflow-hidden">
+        <img
+          src={!thumbFailed && proxiedThumb ? proxiedThumb : mediaItem.previewUrl}
+          alt="Free Instagram Photo Download"
+          onError={() => setThumbFailed(true)}
+          className="w-full h-full object-contain"
+        />
+        <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-black/75 text-[#E8DCC4] text-[10px] font-bold tracking-wider uppercase backdrop-blur-xs">
+          PHOTO • JPG
+        </span>
+      </div>
     );
   }
 
+  // VIDEO MODE: Active HTML5 video player once tapped
   if (isPlaying && !videoFailed && mediaItem.previewUrl) {
     return (
       <video
@@ -127,6 +136,7 @@ function MediaPreviewPlayer({ mediaItem }) {
     );
   }
 
+  // VIDEO MODE: Thumbnail poster with purple Play button
   return (
     <div
       onClick={() => {
@@ -157,7 +167,7 @@ function MediaPreviewPlayer({ mediaItem }) {
       </div>
 
       <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-black/75 text-[#E8DCC4] text-[10px] font-bold tracking-wider uppercase backdrop-blur-xs">
-        HD • MP4
+        VIDEO • MP4
       </span>
     </div>
   );
@@ -435,7 +445,7 @@ export default function App() {
     setDownloadProgress(25);
 
     const initialExt = mediaItem.type === "photo" ? "jpg" : "mp4";
-    const baseFilename = `Free_Instagram_Media_${result?.shortcode || "post"}`;
+    const baseFilename = `Free_Instagram_Media_${result?.shortcode || "post"}_${(mediaItem.index ?? 0) + 1}`;
     const proxyUrl = `/api/instagram?downloadUrl=${encodeURIComponent(
       targetStreamUrl
     )}&filename=${encodeURIComponent(`${baseFilename}.${initialExt}`)}`;
@@ -666,6 +676,26 @@ export default function App() {
         <div ref={resultSectionRef} className="max-w-5xl mx-auto px-6">
           {result && result.mediaItems?.length > 0 && (
             <div className="-mt-20 mb-14">
+              {result.mediaItems.length > 1 && (
+                <div className="mb-5 flex flex-wrap items-center justify-center gap-3">
+                  <span className="px-4 py-1.5 rounded-full bg-[#1F3D2B] text-[#E8DCC4] text-xs font-bold border border-[#E8DCC4]/20 shadow-md">
+                    Carousel Detected: {result.mediaItems.length} Items
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      for (const item of result.mediaItems) {
+                        await handleDownloadFile(item);
+                      }
+                    }}
+                    disabled={downloadingId !== null}
+                    className="px-5 py-2 rounded-full bg-[#8B5CF6] hover:bg-[#7c4dff] text-white text-xs font-bold uppercase tracking-wider shadow-lg transition flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download All ({result.mediaItems.length} Files)</span>
+                  </button>
+                </div>
+              )}
               <div
                 className={`grid gap-6 justify-center ${
                   result.mediaItems.length === 1
@@ -703,7 +733,7 @@ export default function App() {
                         ) : (
                           <>
                             <Download className="w-4 h-4" />
-                            <span>DOWNLOAD</span>
+                            <span>{mediaItem.type === "photo" ? "DOWNLOAD PHOTO" : "DOWNLOAD VIDEO"}</span>
                           </>
                         )}
                       </button>

@@ -54,6 +54,90 @@ function decodeSnapSaveEval(encodedHtml) {
   }
 }
 
+// Classify whether a FastDL / SnapSave / CDN URL is a Photo or Video
+function inferMediaTypeFromUrl(url, anchorText = '') {
+  const u = (url || '').toLowerCase();
+  const label = (anchorText || '').toLowerCase();
+
+  if (label.includes('download photo') || label.includes('download image') || label.includes('.jpg')) {
+    return 'photo';
+  }
+  if (label.includes('download video') || label.includes('.mp4')) {
+    return 'video';
+  }
+
+  // Decode SnapSave / RapidCDN JWT payload if present to inspect filename/mime
+  try {
+    const parsed = new URL(url);
+    const token = parsed.searchParams.get('token');
+    if (token && token.split('.').length >= 2) {
+      const payloadJson = Buffer.from(token.split('.')[1], 'base64url').toString('utf8');
+      if (/"filename"\s*:\s*"[^"]+\.(jpg|jpeg|png|webp)"/i.test(payloadJson)) return 'photo';
+      if (/"filename"\s*:\s*"[^"]+\.mp4"/i.test(payloadJson)) return 'video';
+    }
+  } catch {
+    // ignore non-JWT URLs
+  }
+
+  if (/\.(jpg|jpeg|png|webp)(\?|$)/i.test(u) || u.includes('/t51.2885-15/') || u.includes('/t51.29350-15/')) {
+    if (!u.includes('.mp4') && !u.includes('/t50.')) return 'photo';
+  }
+  if (/\.mp4(\?|$)/i.test(u) || u.includes('/t50.') || u.includes('/o1/v/t16/')) {
+    return 'video';
+  }
+
+  return 'video';
+}
+
+// Parse FastDL / SnapSave HTML into clean per-slide Photo & Video items
+function parseDownloaderHtmlCards(html, decodeEscapes) {
+  const items = [];
+  const seenUrls = new Set();
+
+  // Split by download cards if multiple <li> or .download-items blocks exist
+  const cardBlocks = html.split(/<li[^>]*class=["'][^"']*download-box[^"']*["'][^>]*>|<div[^>]*class=["'][^"']*download-items[^"']*["'][^>]*>/i);
+  const blocksToParse = cardBlocks.length > 1 ? cardBlocks.slice(1) : [html];
+
+  for (const block of blocksToParse) {
+    const thumbMatch = block.match(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/i);
+    const thumb = thumbMatch?.[1] ? decodeEscapes(thumbMatch[1]) : '';
+
+    const linkMatches = [...block.matchAll(/<a[^>]+href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)];
+    for (const m of linkMatches) {
+      const link = decodeEscapes(m[1]);
+      const anchorText = (m[2] || '').replace(/<[^>]+>/g, ' ').trim();
+
+      const isMediaLink =
+        link.includes('rapidcdn') ||
+        link.includes('snapcdn') ||
+        link.includes('cdninstagram') ||
+        link.includes('fbcdn') ||
+        link.includes('dl.snap') ||
+        link.includes('token=');
+
+      if (!isMediaLink || seenUrls.has(link)) continue;
+      seenUrls.add(link);
+
+      const mediaType = inferMediaTypeFromUrl(link, anchorText);
+      items.push({
+        index: items.length,
+        type: mediaType,
+        videoUrl: mediaType === 'video' ? link : null,
+        imageUrl: mediaType === 'photo' ? link : null,
+        server2Url: link,
+        thumbnail: thumb || (mediaType === 'photo' ? link : ''),
+        width: 1080,
+        height: mediaType === 'photo' ? 1350 : 1920
+      });
+
+      // Inside a single card block, take only the primary highest-quality link
+      if (cardBlocks.length > 1) break;
+    }
+  }
+
+  return items;
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -95,60 +179,71 @@ export default async function handler(req, res) {
 
   // =========================================================================
   // MODE 1: DIRECT FILE DOWNLOAD STREAM PROXY (/api/instagram?downloadUrl=...)
+  // Auto-detects true JPEG/PNG/WebP vs MP4 binary headers (zero size limits)
+  // =========================================================================
   if (downloadUrl) {
     try {
       const response = await fetch(downloadUrl, {
         headers: {
-          "User-Agent":
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
-          Accept: "video/mp4,video/*,image/*,*/*;q=0.8",
-          Referer: "https://www.instagram.com/"
+          'User-Agent':
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
+          Accept: 'video/mp4,video/*,image/*,*/*;q=0.8',
+          Referer: 'https://www.instagram.com/'
         },
-        redirect: "follow"
+        redirect: 'follow'
       });
 
-      const contentType = (response.headers.get("content-type") || "").toLowerCase();
-      if (!response.ok || contentType.includes("text/html") || contentType.includes("application/json")) {
-        return res.status(502).json({ error: "Upstream returned non-media response", fallbackUrl: downloadUrl });
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (!response.ok || contentType.includes('text/html') || contentType.includes('application/json')) {
+        return res.status(502).json({ error: 'Upstream returned non-media response', fallbackUrl: downloadUrl });
       }
 
       const arrayBuffer = await response.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
 
-      // Reject HTML/JSON error pages
-      const headAscii = buffer.subarray(0, 64).toString("utf8").trim().toLowerCase();
-      if (headAscii.startsWith("<!doctype") || headAscii.startsWith("<html") || headAscii.startsWith("{")) {
-        return res.status(502).json({ error: "Upstream returned HTML/JSON instead of media", fallbackUrl: downloadUrl });
+      const headAscii = buffer.subarray(0, 64).toString('utf8').trim().toLowerCase();
+      if (headAscii.startsWith('<!doctype') || headAscii.startsWith('<html') || headAscii.startsWith('{')) {
+        return res.status(502).json({ error: 'Upstream returned HTML/JSON instead of media', fallbackUrl: downloadUrl });
       }
 
-      // Detect true file format from binary magic bytes (JPEG, PNG, WebP vs MP4)
       const isJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
-      const isPng = buffer.length >= 4 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
-      const isWebp = buffer.length >= 12 && buffer.subarray(0, 4).toString("ascii") === "RIFF" && buffer.subarray(8, 12).toString("ascii") === "WEBP";
-      const isRealImage = isJpeg || isPng || isWebp || contentType.includes("image/");
-      const hasMp4Header = buffer.subarray(0, 32).includes(Buffer.from("ftyp"));
+      const isPng =
+        buffer.length >= 4 &&
+        buffer[0] === 0x89 &&
+        buffer[1] === 0x50 &&
+        buffer[2] === 0x4e &&
+        buffer[3] === 0x47;
+      const isWebp =
+        buffer.length >= 12 &&
+        buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+      const isRealImage = isJpeg || isPng || isWebp || contentType.includes('image/');
+      const hasMp4Header = buffer.subarray(0, 32).includes(Buffer.from('ftyp'));
 
-      if (!isRealImage && !hasMp4Header && !contentType.includes("video/")) {
-        return res.status(502).json({ error: "Invalid media binary header", fallbackUrl: downloadUrl });
+      if (!isRealImage && !hasMp4Header && !contentType.includes('video/')) {
+        return res.status(502).json({ error: 'Invalid media binary header', fallbackUrl: downloadUrl });
       }
 
-      const trueExt = isPng ? "png" : isWebp ? "webp" : isRealImage ? "jpg" : "mp4";
-      const trueMime = isPng ? "image/png" : isWebp ? "image/webp" : isRealImage ? "image/jpeg" : "video/mp4";
-      const baseName = (filename || "Free_Instagram_Media").replace(/\.(mp4|jpg|jpeg|png|webp)$/i, "").replace(/[^a-zA-Z0-9._-]/g, "_");
+      const trueExt = isPng ? 'png' : isWebp ? 'webp' : isRealImage ? 'jpg' : 'mp4';
+      const trueMime = isPng ? 'image/png' : isWebp ? 'image/webp' : isRealImage ? 'image/jpeg' : 'video/mp4';
+      const baseName = (filename || 'Free_Instagram_Media')
+        .replace(/\.(mp4|jpg|jpeg|png|webp)$/i, '')
+        .replace(/[^a-zA-Z0-9._-]/g, '_');
       const cleanName = `${baseName}.${trueExt}`;
 
-      res.setHeader("Content-Type", trueMime);
-      res.setHeader("X-Media-Ext", trueExt);
-      res.setHeader("Content-Disposition", `attachment; filename="${cleanName}"`);
-      res.setHeader("Content-Length", buffer.length);
+      res.setHeader('Content-Type', trueMime);
+      res.setHeader('X-Media-Ext', trueExt);
+      res.setHeader('Content-Disposition', `attachment; filename="${cleanName}"`);
+      res.setHeader('Content-Length', buffer.length);
 
       return res.status(200).send(buffer);
     } catch (err) {
-      return res.status(502).json({ error: "Proxy fetch failed", fallbackUrl: downloadUrl });
+      return res.status(502).json({ error: 'Proxy fetch failed', fallbackUrl: downloadUrl });
     }
   }
 
-  // MODE 2: MULTI-SERVER INSTAGRAM REEL & POST EXTRACTOR
+  // =========================================================================
+  // MODE 2: MULTI-SERVER INSTAGRAM REEL, PHOTO & CAROUSEL EXTRACTOR
   // =========================================================================
   if (!shortcode) {
     return res.status(400).json({ error: 'Missing Instagram shortcode' });
@@ -167,7 +262,7 @@ export default async function handler(req, res) {
 
   try {
     // =====================================================================
-    // SERVER ENGINE 1: FastDL / SaveF AjaxSearch API
+    // SERVER ENGINE 1: FastDL / SaveF AjaxSearch API (Supports Carousels)
     // =====================================================================
     const ajaxEndpoints = [
       'https://fastdl.to/api/ajaxSearch',
@@ -206,49 +301,16 @@ export default async function handler(req, res) {
           }
 
           if (rawHtml && rawHtml.length > 50) {
-            const dlLinks = [];
-            for (const m of rawHtml.matchAll(/href=["'](https?:\/\/[^"']+)["']/gi)) {
-              const link = decodeEscapes(m[1]);
-              if (
-                link.includes('rapidcdn') ||
-                link.includes('snapcdn') ||
-                link.includes('cdninstagram') ||
-                link.includes('fbcdn') ||
-                link.includes('dl.snap') ||
-                link.includes('token=')
-              ) {
-                dlLinks.push(link);
-              }
-            }
-
-            const thumbs = [];
-            for (const m of rawHtml.matchAll(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/gi)) {
-              thumbs.push(decodeEscapes(m[1]));
-            }
-
-            if (dlLinks.length > 0) {
-              const primaryVideo = dlLinks[0];
-              const secondaryVideo = dlLinks[1] || dlLinks[0];
-              const thumb = thumbs[0] || '';
-
+            const parsedItems = parseDownloaderHtmlCards(rawHtml, decodeEscapes);
+            if (parsedItems.length > 0) {
               return res.status(200).json({
                 status: 'ok',
                 shortcode,
-                authorName: 'Instagram Reel',
+                authorName: 'Instagram Media',
                 authorHandle: 'instagram',
-                authorAvatar: thumb,
+                authorAvatar: parsedItems[0].thumbnail || '',
                 caption: `Instagram ${type.toUpperCase()} (#${shortcode})`,
-                items: [
-                  {
-                    index: 0,
-                    type: 'video',
-                    videoUrl: primaryVideo,
-                    server2Url: secondaryVideo,
-                    thumbnail: thumb,
-                    width: 1080,
-                    height: 1920
-                  }
-                ]
+                items: parsedItems
               });
             }
           }
@@ -259,7 +321,7 @@ export default async function handler(req, res) {
     }
 
     // =====================================================================
-    // SERVER ENGINE 2: SnapSave Action Obfuscated Token Unpacker
+    // SERVER ENGINE 2: SnapSave Action Obfuscated Token Unpacker (Carousels)
     // =====================================================================
     try {
       const snapBody = new URLSearchParams({
@@ -282,42 +344,17 @@ export default async function handler(req, res) {
       if (snapRes.ok) {
         const snapText = await snapRes.text();
         const unpacked = decodeSnapSaveEval(snapText) || snapText;
-        const urls = [];
-        for (const m of unpacked.matchAll(/href=["'](https?:\/\/[^"']+)["']/gi)) {
-          const u = decodeEscapes(m[1]);
-          if (
-            u.includes('rapidcdn') ||
-            u.includes('snapcdn') ||
-            u.includes('cdninstagram') ||
-            u.includes('token=')
-          ) {
-            urls.push(u);
-          }
-        }
-        const imgs = [];
-        for (const m of unpacked.matchAll(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/gi)) {
-          imgs.push(decodeEscapes(m[1]));
-        }
+        const parsedItems = parseDownloaderHtmlCards(unpacked, decodeEscapes);
 
-        if (urls.length > 0) {
+        if (parsedItems.length > 0) {
           return res.status(200).json({
             status: 'ok',
             shortcode,
-            authorName: 'Instagram Reel',
+            authorName: 'Instagram Media',
             authorHandle: 'instagram',
-            authorAvatar: imgs[0] || '',
+            authorAvatar: parsedItems[0].thumbnail || '',
             caption: `Instagram ${type.toUpperCase()} (#${shortcode})`,
-            items: [
-              {
-                index: 0,
-                type: 'video',
-                videoUrl: urls[0],
-                server2Url: urls[1] || urls[0],
-                thumbnail: imgs[0] || '',
-                width: 1080,
-                height: 1920
-              }
-            ]
+            items: parsedItems
           });
         }
       }
@@ -326,86 +363,11 @@ export default async function handler(req, res) {
     }
 
     // =====================================================================
-    // SERVER ENGINE 3: Instagram Embed Captioned HTML + Context JSON Parser
+    // SERVER ENGINE 3: Authenticated CSRF + LSD Handshake -> GraphQL API
+    // Extracts full multi-photo & mixed carousels (edge_sidecar_to_children)
     // =====================================================================
     try {
-      const embedUrl = `https://www.instagram.com/p/${shortcode}/embed/captioned/`;
-      const embedRes = await fetch(embedUrl, {
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-        }
-      });
-
-      if (embedRes.ok) {
-        const html = await embedRes.text();
-        const videos = [];
-        const images = [];
-
-        for (const m of html.matchAll(/\\?"video_url\\?"\s*:\s*\\?"([^"\\]+)\\?"/g)) {
-          videos.push(decodeEscapes(m[1]));
-        }
-        for (const m of html.matchAll(/"video_url"\s*:\s*"([^"]+)"/g)) {
-          videos.push(decodeEscapes(m[1]));
-        }
-        for (const m of html.matchAll(/\\?"display_url\\?"\s*:\s*\\?"([^"\\]+)\\?"/g)) {
-          images.push(decodeEscapes(m[1]));
-        }
-        for (const m of html.matchAll(/class="EmbeddedMediaImage"[^>]+src="([^"]+)"/g)) {
-          images.push(decodeEscapes(m[1]));
-        }
-
-        const uniqueVideos = [...new Set(videos)].filter((u) => u.startsWith('http'));
-        const uniqueImages = [...new Set(images)].filter((u) => u.startsWith('http'));
-
-        if (uniqueVideos.length > 0 || (type === 'p' && uniqueImages.length > 0)) {
-          const userMatch =
-            html.match(/\\?"username\\?"\s*:\s*\\?"([^"\\]+)\\?"/) ||
-            html.match(/class="UsernameText"[^>]*>([^<]+)</);
-          const authorHandle = userMatch ? userMatch[1].trim() : 'instagram_creator';
-
-          const items =
-            uniqueVideos.length > 0
-              ? uniqueVideos.map((v, i) => ({
-                  index: i,
-                  type: 'video',
-                  videoUrl: v,
-                  server2Url: v,
-                  thumbnail: uniqueImages[i] || uniqueImages[0] || '',
-                  width: 1080,
-                  height: 1920
-                }))
-              : uniqueImages.map((img, i) => ({
-                  index: i,
-                  type: 'photo',
-                  imageUrl: img,
-                  server2Url: img,
-                  thumbnail: img,
-                  width: 1080,
-                  height: 1350
-                }));
-
-          return res.status(200).json({
-            status: 'ok',
-            shortcode,
-            authorName: `@${authorHandle}`,
-            authorHandle,
-            authorAvatar: uniqueImages[0] || '',
-            caption: `Instagram ${type.toUpperCase()} (#${shortcode})`,
-            items
-          });
-        }
-      }
-    } catch (e) {
-      // Continue to Engine 4
-    }
-
-    // =====================================================================
-    // SERVER ENGINE 4: Authenticated CSRF + LSD Handshake -> GraphQL API
-    // =====================================================================
-    try {
-      const pageRes = await fetch(`https://www.instagram.com/reel/${shortcode}/`, {
+      const pageRes = await fetch(`https://www.instagram.com/${type === 'p' ? 'p' : 'reel'}/${shortcode}/`, {
         headers: {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
@@ -420,7 +382,7 @@ export default async function handler(req, res) {
         pageHtml.match(/"csrf_token":"([^"]+)"/);
       const csrfToken = csrfMatch ? csrfMatch[1] : 'missing';
       const lsdMatch =
-        pageHtml.match(/["LSD",[],\{"token":"([^"]+)"\}/) ||
+        pageHtml.match(/\["LSD",\[\],\{"token":"([^"]+)"\}/) ||
         pageHtml.match(/name="lsd"\s+value="([^"]+)"/);
       const lsdToken = lsdMatch ? lsdMatch[1] : 'AVqbxe3J_YA';
 
@@ -466,7 +428,7 @@ export default async function handler(req, res) {
             'X-CSRFToken': csrfToken,
             Cookie: `csrftoken=${csrfToken}`,
             Origin: 'https://www.instagram.com',
-            Referer: `https://www.instagram.com/reel/${shortcode}/`
+            Referer: `https://www.instagram.com/${type === 'p' ? 'p' : 'reel'}/${shortcode}/`
           },
           body: gqlBody.toString()
         });
@@ -478,32 +440,159 @@ export default async function handler(req, res) {
           const media =
             gqlJson?.data?.xdt_shortcode_media || gqlJson?.data?.shortcode_media;
 
-          if (media && (media.video_url || media.display_url)) {
-            const isVid = Boolean(media.video_url);
-            const stream = media.video_url || media.display_url;
-            return res.status(200).json({
-              status: 'ok',
-              shortcode,
-              authorName: media.owner?.full_name || `@${media.owner?.username || 'instagram'}`,
-              authorHandle: media.owner?.username || 'instagram',
-              authorAvatar: media.owner?.profile_pic_url || media.display_url || '',
-              caption:
-                media.edge_media_to_caption?.edges?.[0]?.node?.text ||
-                `Instagram Reel (#${shortcode})`,
-              items: [
+          if (media) {
+            const sidecarEdges = media.edge_sidecar_to_children?.edges || [];
+            const carouselMedia = media.carousel_media || [];
+            let items = [];
+
+            if (sidecarEdges.length > 0) {
+              items = sidecarEdges.map((edge, idx) => {
+                const node = edge.node || {};
+                const isVid = Boolean(node.is_video && node.video_url);
+                const bestImage =
+                  node.display_resources?.[node.display_resources.length - 1]?.src ||
+                  node.display_url ||
+                  '';
+                const stream = isVid ? node.video_url : bestImage;
+                return {
+                  index: idx,
+                  type: isVid ? 'video' : 'photo',
+                  videoUrl: isVid ? stream : null,
+                  imageUrl: !isVid ? stream : null,
+                  server2Url: stream,
+                  thumbnail: bestImage,
+                  width: node.dimensions?.width || 1080,
+                  height: node.dimensions?.height || (isVid ? 1920 : 1350)
+                };
+              });
+            } else if (carouselMedia.length > 0) {
+              items = carouselMedia.map((node, idx) => {
+                const bestVid = node.video_versions?.[0]?.url || null;
+                const bestImg = node.image_versions2?.candidates?.[0]?.url || '';
+                const isVid = Boolean(bestVid);
+                const stream = isVid ? bestVid : bestImg;
+                return {
+                  index: idx,
+                  type: isVid ? 'video' : 'photo',
+                  videoUrl: isVid ? stream : null,
+                  imageUrl: !isVid ? stream : null,
+                  server2Url: stream,
+                  thumbnail: bestImg,
+                  width: node.original_width || 1080,
+                  height: node.original_height || (isVid ? 1920 : 1350)
+                };
+              });
+            } else if (media.video_url || media.display_url) {
+              const isVid = Boolean(media.is_video && media.video_url);
+              const bestImage =
+                media.display_resources?.[media.display_resources.length - 1]?.src ||
+                media.display_url ||
+                '';
+              const stream = isVid ? media.video_url : bestImage;
+              items = [
                 {
                   index: 0,
                   type: isVid ? 'video' : 'photo',
                   videoUrl: isVid ? stream : null,
                   imageUrl: !isVid ? stream : null,
                   server2Url: stream,
-                  thumbnail: media.display_url || '',
+                  thumbnail: bestImage,
                   width: media.dimensions?.width || 1080,
-                  height: media.dimensions?.height || 1920
+                  height: media.dimensions?.height || (isVid ? 1920 : 1350)
                 }
-              ]
-            });
+              ];
+            }
+
+            if (items.length > 0) {
+              return res.status(200).json({
+                status: 'ok',
+                shortcode,
+                authorName: media.owner?.full_name || `@${media.owner?.username || 'instagram'}`,
+                authorHandle: media.owner?.username || 'instagram',
+                authorAvatar: media.owner?.profile_pic_url || media.display_url || '',
+                caption:
+                  media.edge_media_to_caption?.edges?.[0]?.node?.text ||
+                  `Instagram ${type.toUpperCase()} (#${shortcode})`,
+                items
+              });
+            }
           }
+        }
+      }
+    } catch (e) {
+      // Continue to Engine 4
+    }
+
+    // =====================================================================
+    // SERVER ENGINE 4: Instagram Embed Captioned HTML Parser (Multi-Slide)
+    // =====================================================================
+    try {
+      const embedUrl = `https://www.instagram.com/p/${shortcode}/embed/captioned/`;
+      const embedRes = await fetch(embedUrl, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+        }
+      });
+
+      if (embedRes.ok) {
+        const html = await embedRes.text();
+        const videos = [];
+        const images = [];
+
+        for (const m of html.matchAll(/\\?"video_url\\?"\s*:\s*\\?"([^"\\]+)\\?"/g)) {
+          videos.push(decodeEscapes(m[1]));
+        }
+        for (const m of html.matchAll(/"video_url"\s*:\s*"([^"]+)"/g)) {
+          videos.push(decodeEscapes(m[1]));
+        }
+        for (const m of html.matchAll(/\\?"display_url\\?"\s*:\s*\\?"([^"\\]+)\\?"/g)) {
+          images.push(decodeEscapes(m[1]));
+        }
+        for (const m of html.matchAll(/class="EmbeddedMediaImage"[^>]+src="([^"]+)"/g)) {
+          images.push(decodeEscapes(m[1]));
+        }
+
+        const uniqueVideos = [...new Set(videos)].filter((u) => u.startsWith('http'));
+        const uniqueImages = [...new Set(images)].filter((u) => u.startsWith('http'));
+
+        if (uniqueVideos.length > 0 || uniqueImages.length > 0) {
+          const userMatch =
+            html.match(/\\?"username\\?"\s*:\s*\\?"([^"\\]+)\\?"/) ||
+            html.match(/class="UsernameText"[^>]*>([^<]+)</);
+          const authorHandle = userMatch ? userMatch[1].trim() : 'instagram_creator';
+
+          const items =
+            uniqueVideos.length > 0
+              ? uniqueVideos.map((v, i) => ({
+                  index: i,
+                  type: 'video',
+                  videoUrl: v,
+                  server2Url: v,
+                  thumbnail: uniqueImages[i] || uniqueImages[0] || '',
+                  width: 1080,
+                  height: 1920
+                }))
+              : uniqueImages.map((img, i) => ({
+                  index: i,
+                  type: 'photo',
+                  imageUrl: img,
+                  server2Url: img,
+                  thumbnail: img,
+                  width: 1080,
+                  height: 1350
+                }));
+
+          return res.status(200).json({
+            status: 'ok',
+            shortcode,
+            authorName: `@${authorHandle}`,
+            authorHandle,
+            authorAvatar: uniqueImages[0] || '',
+            caption: `Instagram ${type.toUpperCase()} (#${shortcode})`,
+            items
+          });
         }
       }
     } catch (e) {
@@ -514,9 +603,9 @@ export default async function handler(req, res) {
     // SERVER ENGINE 5: TelegramBot / DiscordBot Unfurl Proxies
     // =====================================================================
     const botProxies = [
-      `https://kkinstagram.com/reel/${shortcode}`,
-      `https://www.vxinstagram.com/reel/${shortcode}`,
-      `https://www.instagramez.com/reel/${shortcode}`
+      `https://kkinstagram.com/${type === 'p' ? 'p' : 'reel'}/${shortcode}`,
+      `https://www.vxinstagram.com/${type === 'p' ? 'p' : 'reel'}/${shortcode}`,
+      `https://www.instagramez.com/${type === 'p' ? 'p' : 'reel'}/${shortcode}`
     ];
 
     for (const botUrl of botProxies) {
@@ -543,7 +632,7 @@ export default async function handler(req, res) {
             return res.status(200).json({
               status: 'ok',
               shortcode,
-              authorName: 'Instagram Reel',
+              authorName: 'Instagram Video',
               authorHandle: 'instagram',
               authorAvatar: rawImage || '',
               caption: `Instagram ${type.toUpperCase()} (#${shortcode})`,
@@ -556,6 +645,28 @@ export default async function handler(req, res) {
                   thumbnail: rawImage || '',
                   width: 1080,
                   height: 1920
+                }
+              ]
+            });
+          }
+
+          if (rawImage && rawImage.startsWith('http') && type === 'p') {
+            return res.status(200).json({
+              status: 'ok',
+              shortcode,
+              authorName: 'Instagram Photo',
+              authorHandle: 'instagram',
+              authorAvatar: rawImage,
+              caption: `Instagram Photo (#${shortcode})`,
+              items: [
+                {
+                  index: 0,
+                  type: 'photo',
+                  imageUrl: rawImage,
+                  server2Url: rawImage,
+                  thumbnail: rawImage,
+                  width: 1080,
+                  height: 1350
                 }
               ]
             });
