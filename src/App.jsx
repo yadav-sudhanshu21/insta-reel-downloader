@@ -15,6 +15,50 @@ import {
   X
 } from 'lucide-react';
 
+// ============================================================================
+// ISOLATED ADSTERRA BANNER COMPONENT (Prevents atOptions Global Collisions)
+// ============================================================================
+function AdsterraBanner({ adKey, width, height, scriptSrc }) {
+  const srcDoc = `<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; display: flex; justify-content: center; align-items: center; }
+    </style>
+  </head>
+  <body>
+    <script>
+      atOptions = {
+        'key' : '${adKey}',
+        'format' : 'iframe',
+        'height' : ${height},
+        'width' : ${width},
+        'params' : {}
+      };
+    </script>
+    <script data-cfasync="false" src="${scriptSrc}"></script>
+  </body>
+</html>`;
+
+  return (
+    <div
+      className="overflow-hidden rounded-xl flex items-center justify-center"
+      style={{ width: `${width}px`, height: `${height}px`, maxWidth: '100%' }}
+    >
+      <iframe
+        title={`ad-banner-${adKey}`}
+        srcDoc={srcDoc}
+        width={width}
+        height={height}
+        scrolling="no"
+        frameBorder="0"
+        style={{ border: 'none', overflow: 'hidden', width: `${width}px`, height: `${height}px` }}
+      />
+    </div>
+  );
+}
+
 // ==========================================
 // INSTAGRAM URL PARSER & SHORTCODE EXTRACTOR
 // ==========================================
@@ -50,7 +94,6 @@ function MediaPreviewPlayer({ mediaItem }) {
   const [thumbFailed, setThumbFailed] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
 
-  // Route Instagram thumbnails through our same-origin proxy so Safari never blocks them
   const proxiedThumb =
     mediaItem.thumbnail && mediaItem.thumbnail.startsWith('http')
       ? `/api/instagram?proxyImage=${encodeURIComponent(mediaItem.thumbnail)}`
@@ -178,7 +221,6 @@ export default function App() {
   const fetchLiveInstagramMedia = async (parsed) => {
     const { shortcode, type, cleanUrl } = parsed;
 
-    // 1. PRIMARY ENGINE: Vercel Backend (/api/instagram)
     try {
       const apiRes = await fetch(
         `/api/instagram?shortcode=${encodeURIComponent(shortcode)}&type=${encodeURIComponent(type)}`
@@ -213,7 +255,6 @@ export default function App() {
       // Continue to Engine 2
     }
 
-    // 2. ENGINE 2: Client-Side btch-downloader SDK
     try {
       const btch = window.btch || window.btchDownloader;
       if (btch && typeof btch.igdl === 'function') {
@@ -242,7 +283,6 @@ export default function App() {
       // Continue to Engine 3
     }
 
-    // 3. ENGINE 3: Direct Browser Proxies to Embed Captioned & Unfurl Nodes
     const embedCaptionedUrl = `https://www.instagram.com/p/${shortcode}/embed/captioned/`;
     const kkUrl = `https://kkinstagram.com/reel/${shortcode}`;
 
@@ -590,7 +630,7 @@ export default function App() {
       </section>
 
       {/* ================================================================= */}
-      {/* SAND BEIGE SURFACE SECTION: MEDIA CARD, SEO GUIDE & FAQ           */}
+      {/* SAND BEIGE SURFACE SECTION: MEDIA CARD, AD SLOTS, SEO GUIDE & FAQ */}
       {/* ================================================================= */}
       <main className="bg-[#E8DCC4] text-[#1F3D2B] relative z-20 pb-24 pt-4">
         <div ref={resultSectionRef} className="max-w-5xl mx-auto px-6">
@@ -638,6 +678,21 @@ export default function App() {
                         )}
                       </button>
                     </div>
+
+                    {/* 300x250 ADSTERRA BANNER INSIDE RESULT CARD (BELOW DOWNLOAD BUTTON) */}
+                    {itemIdx === 0 && (
+                      <div className="mt-4 pt-3 border-t border-[#E8DCC4]/10 w-full flex flex-col items-center">
+                        <span className="text-[9px] uppercase tracking-widest text-[#E8DCC4]/40 mb-1.5">
+                          Advertisement
+                        </span>
+                        <AdsterraBanner
+                          adKey="d0653ff3810e47ac4b019da956724597"
+                          width={300}
+                          height={250}
+                          scriptSrc="https://bellnewyork.org/22/d0653ff3810e47ac4b019da956724597"
+                        />
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -661,8 +716,31 @@ export default function App() {
             </div>
           )}
 
+          {/* TOP ADSTERRA LEADERBOARD (728x90 ON DESKTOP, 300x250 ON MOBILE) */}
+          <div className="pt-2 pb-6 flex flex-col items-center">
+            <span className="text-[10px] uppercase tracking-widest text-[#1F3D2B]/45 mb-2">
+              Advertisement
+            </span>
+            <div className="hidden md:flex justify-center">
+              <AdsterraBanner
+                adKey="a9b7ff6e8cc0b3c29e34836b5476473a"
+                width={728}
+                height={90}
+                scriptSrc="https://bellnewyork.org/22/a9b7ff6e8cc0b3c29e34836b5476473a"
+              />
+            </div>
+            <div className="flex md:hidden justify-center">
+              <AdsterraBanner
+                adKey="d0653ff3810e47ac4b019da956724597"
+                width={300}
+                height={250}
+                scriptSrc="https://bellnewyork.org/22/d0653ff3810e47ac4b019da956724597"
+              />
+            </div>
+          </div>
+
           {/* HOW IT WORKS — MINIMALIST 3-CARD GRID */}
-          <div ref={howItWorksRef} className="pt-8">
+          <div ref={howItWorksRef} className="pt-6">
             <div className="flex flex-col md:flex-row md:items-end justify-between mb-10 gap-4">
               <div>
                 <span className="text-xs font-semibold uppercase tracking-widest text-[#8B5CF6]">
