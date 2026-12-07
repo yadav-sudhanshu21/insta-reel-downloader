@@ -95,39 +95,59 @@ export default async function handler(req, res) {
 
   // =========================================================================
   // MODE 1: DIRECT FILE DOWNLOAD STREAM PROXY (/api/instagram?downloadUrl=...)
-  // =========================================================================
   if (downloadUrl) {
     try {
       const response = await fetch(downloadUrl, {
         headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
-          Accept: '*/*'
-        }
+          "User-Agent":
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+          Accept: "video/mp4,video/*,image/*,*/*;q=0.8",
+          Referer: "https://www.instagram.com/"
+        },
+        redirect: "follow"
       });
 
-      if (!response.ok) {
-        return res.redirect(downloadUrl);
-      }
-
-      const contentType = response.headers.get('content-type') || 'video/mp4';
-      const contentLength = response.headers.get('content-length');
-      const cleanName = (filename || 'Free_Instagram_Video_HD.mp4').replace(/[^a-zA-Z0-9._-]/g, '_');
-
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Content-Disposition', `attachment; filename="${cleanName}"`);
-      if (contentLength) {
-        res.setHeader('Content-Length', contentLength);
+      const contentType = (response.headers.get("content-type") || "").toLowerCase();
+      if (!response.ok || contentType.includes("text/html") || contentType.includes("application/json")) {
+        return res.status(502).json({ error: "Upstream returned non-media response", fallbackUrl: downloadUrl });
       }
 
       const arrayBuffer = await response.arrayBuffer();
-      return res.status(200).send(Buffer.from(arrayBuffer));
+      const buffer = Buffer.from(arrayBuffer);
+
+      // Reject HTML/JSON error pages
+      const headAscii = buffer.subarray(0, 64).toString("utf8").trim().toLowerCase();
+      if (headAscii.startsWith("<!doctype") || headAscii.startsWith("<html") || headAscii.startsWith("{")) {
+        return res.status(502).json({ error: "Upstream returned HTML/JSON instead of media", fallbackUrl: downloadUrl });
+      }
+
+      // Detect true file format from binary magic bytes (JPEG, PNG, WebP vs MP4)
+      const isJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+      const isPng = buffer.length >= 4 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+      const isWebp = buffer.length >= 12 && buffer.subarray(0, 4).toString("ascii") === "RIFF" && buffer.subarray(8, 12).toString("ascii") === "WEBP";
+      const isRealImage = isJpeg || isPng || isWebp || contentType.includes("image/");
+      const hasMp4Header = buffer.subarray(0, 32).includes(Buffer.from("ftyp"));
+
+      if (!isRealImage && !hasMp4Header && !contentType.includes("video/")) {
+        return res.status(502).json({ error: "Invalid media binary header", fallbackUrl: downloadUrl });
+      }
+
+      const trueExt = isPng ? "png" : isWebp ? "webp" : isRealImage ? "jpg" : "mp4";
+      const trueMime = isPng ? "image/png" : isWebp ? "image/webp" : isRealImage ? "image/jpeg" : "video/mp4";
+      const baseName = (filename || "Free_Instagram_Media").replace(/\.(mp4|jpg|jpeg|png|webp)$/i, "").replace(/[^a-zA-Z0-9._-]/g, "_");
+      const cleanName = `${baseName}.${trueExt}`;
+
+      res.setHeader("Content-Type", trueMime);
+      res.setHeader("X-Media-Ext", trueExt);
+      res.setHeader("Content-Disposition", `attachment; filename="${cleanName}"`);
+      res.setHeader("Content-Length", buffer.length);
+
+      return res.status(200).send(buffer);
     } catch (err) {
-      return res.redirect(downloadUrl);
+      return res.status(502).json({ error: "Proxy fetch failed", fallbackUrl: downloadUrl });
     }
   }
 
-  // =========================================================================
   // MODE 2: MULTI-SERVER INSTAGRAM REEL & POST EXTRACTOR
   // =========================================================================
   if (!shortcode) {
