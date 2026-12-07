@@ -1,3 +1,32 @@
+// ============================================================================
+// SAFE URL VALIDATOR (Prevents SSRF & Invalid Proxy Targets)
+// ============================================================================
+function isSafeHttpUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      host.endsWith('.local')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ============================================================================
+// SNAPSAVE / AJAX EVAL UNPACKER
+// ============================================================================
 function decodeSnapSaveEval(encodedHtml) {
   try {
     const match = encodedHtml.match(
@@ -54,50 +83,92 @@ function decodeSnapSaveEval(encodedHtml) {
   }
 }
 
-function inferMediaTypeFromUrl(url, anchorText = '', postType = 'reel') {
-  if (postType === 'reel' || postType === 'tv') return 'video';
-
-  const u = (url || '').toLowerCase();
+// ============================================================================
+// STRICT MEDIA TYPE & QUALITY SCORING
+// ============================================================================
+function isDefinitelyImageLink(link, anchorText = '') {
   const label = (anchorText || '').toLowerCase();
+  const u = (link || '').toLowerCase();
 
-  if (label.includes('download photo') || label.includes('download image') || label.includes('.jpg')) {
-    return 'photo';
-  }
-  if (label.includes('download video') || label.includes('.mp4')) {
-    return 'video';
+  if (
+    label.includes('thumbnail') ||
+    label.includes('cover') ||
+    label.includes('poster') ||
+    label.includes('download photo') ||
+    label.includes('download image') ||
+    label.includes('.jpg') ||
+    label.includes('.jpeg') ||
+    label.includes('.webp')
+  ) {
+    return true;
   }
 
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(link);
     const token = parsed.searchParams.get('token');
     if (token && token.split('.').length >= 2) {
       const payloadJson = Buffer.from(token.split('.')[1], 'base64url').toString('utf8');
-      if (/"filename"\s*:\s*"[^"]+\.(jpg|jpeg|png|webp)"/i.test(payloadJson)) return 'photo';
-      if (/"filename"\s*:\s*"[^"]+\.mp4"/i.test(payloadJson)) return 'video';
+      if (/"filename"\s*:\s*"[^"]+\.(jpg|jpeg|png|webp)"/i.test(payloadJson)) return true;
     }
   } catch {
     // ignore non-JWT URLs
   }
 
-  if (/\.(jpg|jpeg|png|webp)(\?|$)/i.test(u) || u.includes('/t51.2885-15/') || u.includes('/t51.29350-15/')) {
-    if (!u.includes('.mp4') && !u.includes('/t50.')) return 'photo';
-  }
-  if (/\.mp4(\?|$)/i.test(u) || u.includes('/t50.') || u.includes('/o1/v/t16/')) {
-    return 'video';
+  if (/\.(jpg|jpeg|png|webp)(\?|$)/i.test(u) && !u.includes('.mp4')) {
+    return true;
   }
 
+  return false;
+}
+
+function isDefinitelyVideoLink(link, anchorText = '') {
+  const label = (anchorText || '').toLowerCase();
+  const u = (link || '').toLowerCase();
+
+  if (
+    label.includes('download video') ||
+    label.includes('.mp4') ||
+    label.includes('1080') ||
+    label.includes('720')
+  ) {
+    return true;
+  }
+
+  try {
+    const parsed = new URL(link);
+    const token = parsed.searchParams.get('token');
+    if (token && token.split('.').length >= 2) {
+      const payloadJson = Buffer.from(token.split('.')[1], 'base64url').toString('utf8');
+      if (/"filename"\s*:\s*"[^"]+\.mp4"/i.test(payloadJson)) return true;
+    }
+  } catch {
+    // ignore non-JWT URLs
+  }
+
+  return /\.mp4(\?|$)/i.test(u) || u.includes('/t50.') || u.includes('/o1/v/t16/');
+}
+
+function inferMediaTypeFromUrl(url, anchorText = '', postType = 'reel') {
+  if (postType === 'reel' || postType === 'tv') return 'video';
+  if (isDefinitelyVideoLink(url, anchorText)) return 'video';
+  if (isDefinitelyImageLink(url, anchorText)) return 'photo';
+
+  const u = (url || '').toLowerCase();
+  if ((u.includes('/t51.2885-15/') || u.includes('/t51.29350-15/')) && !u.includes('.mp4')) {
+    return 'photo';
+  }
   return 'video';
 }
 
 function scoreLinkQuality(link, anchorText = '') {
   const text = `${anchorText} ${link}`.toLowerCase();
   let score = 0;
+  if (isDefinitelyVideoLink(link, anchorText)) score += 500;
+  if (isDefinitelyImageLink(link, anchorText)) score -= 500;
   if (text.includes('1080')) score += 100;
   else if (text.includes('720')) score += 70;
   else if (text.includes('hd') || text.includes('high')) score += 60;
-  if (text.includes('.mp4') || text.includes('video')) score += 30;
-  if (text.includes('server 1') || text.includes('download')) score += 10;
-  if (text.includes('thumb') || text.includes('150x150') || text.includes('320x320')) score -= 100;
+  if (text.includes('server 1')) score += 10;
   return score;
 }
 
@@ -116,7 +187,9 @@ function parseDownloaderHtmlCards(html, decodeEscapes, postType = 'reel') {
       block.match(/poster=["'](https?:\/\/[^"']+)["']/i);
     const thumb = thumbMatch?.[1] ? decodeEscapes(thumbMatch[1]) : '';
 
-    const linkMatches = [...block.matchAll(/<a[^>]+href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)];
+    const linkMatches = [
+      ...block.matchAll(/<a[^>]+href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)
+    ];
     const validCardLinks = [];
 
     for (const m of linkMatches) {
@@ -132,6 +205,12 @@ function parseDownloaderHtmlCards(html, decodeEscapes, postType = 'reel') {
         link.includes('token=');
 
       if (!isMediaLink || seenUrls.has(link)) continue;
+
+      // For Reels/TV, strictly exclude thumbnail/cover image links
+      if ((postType === 'reel' || postType === 'tv') && isDefinitelyImageLink(link, anchorText)) {
+        continue;
+      }
+
       seenUrls.add(link);
       validCardLinks.push({
         link,
@@ -141,12 +220,14 @@ function parseDownloaderHtmlCards(html, decodeEscapes, postType = 'reel') {
     }
 
     if (validCardLinks.length > 0) {
-      // Sort descending so highest quality (1080p / original) is always first
       validCardLinks.sort((a, b) => b.score - a.score);
 
       const primary = validCardLinks[0];
       const secondary = validCardLinks[1]?.link || primary.link;
-      const mediaType = inferMediaTypeFromUrl(primary.link, primary.anchorText, postType);
+      const mediaType =
+        postType === 'reel' || postType === 'tv'
+          ? 'video'
+          : inferMediaTypeFromUrl(primary.link, primary.anchorText, postType);
 
       items.push({
         index: items.length,
@@ -170,9 +251,10 @@ function parseDownloaderHtmlCards(html, decodeEscapes, postType = 'reel') {
 }
 
 function extractSidecarFromJsonText(rawText, postType) {
-  // Attempts to extract full multi-slide carousel structure from embedded Instagram JSON
   try {
-    const sidecarMatch = rawText.match(/"edge_sidecar_to_children"\s*:\s*(\{"edges"\s*:\s*\[[\s\S]*?\]\s*\})/);
+    const sidecarMatch = rawText.match(
+      /"edge_sidecar_to_children"\s*:\s*(\{"edges"\s*:\s*\[[\s\S]*?\]\s*\})/
+    );
     if (sidecarMatch && postType !== 'reel' && postType !== 'tv') {
       const parsed = JSON.parse(sidecarMatch[1]);
       if (Array.isArray(parsed.edges) && parsed.edges.length > 0) {
@@ -235,6 +317,9 @@ export default async function handler(req, res) {
   // MODE 0: THUMBNAIL IMAGE PROXY (Fixes Safari & CORS Hotlink Blocks)
   // =========================================================================
   if (proxyImage) {
+    if (!isSafeHttpUrl(proxyImage)) {
+      return res.status(400).end();
+    }
     try {
       const imgRes = await fetchWithTimeout(
         proxyImage,
@@ -254,6 +339,10 @@ export default async function handler(req, res) {
       }
 
       const contentType = imgRes.headers.get('content-type') || 'image/jpeg';
+      if (!contentType.toLowerCase().startsWith('image/')) {
+        return res.status(502).end();
+      }
+
       res.setHeader('Content-Type', contentType);
       res.setHeader('Cache-Control', 'public, max-age=86400');
 
@@ -268,6 +357,9 @@ export default async function handler(req, res) {
   // MODE 1: DIRECT FILE DOWNLOAD STREAM PROXY (/api/instagram?downloadUrl=...)
   // =========================================================================
   if (downloadUrl) {
+    if (!isSafeHttpUrl(downloadUrl)) {
+      return res.status(400).json({ error: 'Invalid download URL' });
+    }
     try {
       const response = await fetchWithTimeout(
         downloadUrl,
@@ -285,15 +377,19 @@ export default async function handler(req, res) {
 
       const contentType = (response.headers.get('content-type') || '').toLowerCase();
       if (!response.ok || contentType.includes('text/html') || contentType.includes('application/json')) {
-        return res.status(502).json({ error: 'Upstream returned non-media response', fallbackUrl: downloadUrl });
+        return res.status(502).json({ error: 'Upstream returned non-media response' });
       }
 
       const arrayBuffer = await response.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
 
+      if (buffer.length < 256) {
+        return res.status(502).json({ error: 'Upstream returned empty or truncated file' });
+      }
+
       const headAscii = buffer.subarray(0, 64).toString('utf8').trim().toLowerCase();
       if (headAscii.startsWith('<!doctype') || headAscii.startsWith('<html') || headAscii.startsWith('{')) {
-        return res.status(502).json({ error: 'Upstream returned HTML/JSON instead of media', fallbackUrl: downloadUrl });
+        return res.status(502).json({ error: 'Upstream returned HTML/JSON instead of media' });
       }
 
       const isJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
@@ -310,8 +406,16 @@ export default async function handler(req, res) {
       const isRealImage = isJpeg || isPng || isWebp || contentType.includes('image/');
       const hasMp4Header = buffer.subarray(0, 32).includes(Buffer.from('ftyp'));
 
+      // Strictly prevent downloading a poster image when a video (.mp4) was requested
+      const requestedVideo = /\.mp4$/i.test(filename || '');
+      if (requestedVideo && (isRealImage || !hasMp4Header)) {
+        return res.status(502).json({
+          error: 'Upstream returned a poster image instead of an MP4 video stream'
+        });
+      }
+
       if (!isRealImage && !hasMp4Header && !contentType.includes('video/')) {
-        return res.status(502).json({ error: 'Invalid media binary header', fallbackUrl: downloadUrl });
+        return res.status(502).json({ error: 'Invalid media binary header' });
       }
 
       const trueExt = isPng ? 'png' : isWebp ? 'webp' : isRealImage ? 'jpg' : 'mp4';
@@ -328,7 +432,7 @@ export default async function handler(req, res) {
 
       return res.status(200).send(buffer);
     } catch {
-      return res.status(502).json({ error: 'Proxy fetch failed', fallbackUrl: downloadUrl });
+      return res.status(502).json({ error: 'Proxy fetch failed' });
     }
   }
 
@@ -344,8 +448,9 @@ export default async function handler(req, res) {
   const decodeEscapes = (str) => {
     if (!str) return '';
     return str
-      .replace(/\\u0026/g, '&')
-      .replace(/\\u0025/g, '%')
+      .replace(/\\u002F/gi, '/')
+      .replace(/\\u0026/gi, '&')
+      .replace(/\\u0025/gi, '%')
       .replace(/\\\//g, '/')
       .replace(/&amp;/g, '&');
   };
@@ -431,7 +536,7 @@ export default async function handler(req, res) {
     };
   };
 
-  // Engine C: Instagram Embed Captioned Parser (Now supports full Carousels)
+  // Engine C: Instagram Embed Captioned Parser
   const runEmbedParser = async () => {
     const embedUrl = `https://www.instagram.com/p/${shortcode}/embed/captioned/`;
     const embedRes = await fetchWithTimeout(
@@ -454,8 +559,7 @@ export default async function handler(req, res) {
       html.match(/class="UsernameText"[^>]*>([^<]+)</);
     const authorHandle = userMatch ? userMatch[1].trim() : 'instagram_creator';
 
-    // 1. Check for full multi-slide carousel structure inside embedded JSON
-    const unescapedHtml = html.replace(/\\"/g, '"').replace(/\\\//g, '/');
+    const unescapedHtml = html.replace(/\\"/g, '"').replace(/\\\//g, '/').replace(/\\u002F/gi, '/');
     const sidecarItems = extractSidecarFromJsonText(unescapedHtml, type);
     if (sidecarItems && sidecarItems.length > 0) {
       return {
@@ -469,7 +573,6 @@ export default async function handler(req, res) {
       };
     }
 
-    // 2. Single Reel / Video / Photo extraction
     const videos = [];
     const images = [];
 
@@ -489,13 +592,8 @@ export default async function handler(req, res) {
     const uniqueVideos = [...new Set(videos)].filter((u) => u.startsWith('http'));
     const uniqueImages = [...new Set(images)].filter((u) => u.startsWith('http'));
 
-    if (uniqueVideos.length === 0 && uniqueImages.length === 0) {
-      throw new Error('No media in embed');
-    }
-
-    if (type === 'reel' || type === 'tv' || uniqueVideos.length > 0) {
-      const primaryVid = uniqueVideos[0];
-      if (!primaryVid) throw new Error('No reel video in embed');
+    if (type === 'reel' || type === 'tv') {
+      if (uniqueVideos.length === 0) throw new Error('No reel video in embed');
       return {
         status: 'ok',
         shortcode,
@@ -507,8 +605,8 @@ export default async function handler(req, res) {
           {
             index: 0,
             type: 'video',
-            videoUrl: primaryVid,
-            server2Url: primaryVid,
+            videoUrl: uniqueVideos[0],
+            server2Url: uniqueVideos[0],
             thumbnail: uniqueImages[0] || '',
             qualityLabel: 'Original HD',
             width: 1080,
@@ -517,6 +615,31 @@ export default async function handler(req, res) {
         ]
       };
     }
+
+    if (uniqueVideos.length > 0) {
+      return {
+        status: 'ok',
+        shortcode,
+        authorName: `@${authorHandle}`,
+        authorHandle,
+        authorAvatar: uniqueImages[0] || '',
+        caption: `Instagram ${type.toUpperCase()} (#${shortcode})`,
+        items: [
+          {
+            index: 0,
+            type: 'video',
+            videoUrl: uniqueVideos[0],
+            server2Url: uniqueVideos[0],
+            thumbnail: uniqueImages[0] || '',
+            qualityLabel: 'Original HD',
+            width: 1080,
+            height: 1920
+          }
+        ]
+      };
+    }
+
+    if (uniqueImages.length === 0) throw new Error('No media in embed');
 
     return {
       status: 'ok',
@@ -549,7 +672,7 @@ export default async function handler(req, res) {
 
     return res.status(200).json(fastestResult);
   } catch {
-    // Fallback: GraphQL API (Full carousel + single post support)
+    // Fallback: GraphQL API (Full carousel + single post + Reel support)
     try {
       const pageRes = await fetchWithTimeout(
         `https://www.instagram.com/${type === 'p' ? 'p' : 'reel'}/${shortcode}/`,
@@ -652,7 +775,7 @@ export default async function handler(req, res) {
                 height: node.dimensions?.height || (isVid ? 1920 : 1350)
               };
             });
-          } else if (media.video_url || media.display_url) {
+          } else if (media.video_url || (media.display_url && type !== 'reel' && type !== 'tv')) {
             const isVid = Boolean(media.is_video && media.video_url);
             const bestImage =
               media.display_resources?.[media.display_resources.length - 1]?.src ||

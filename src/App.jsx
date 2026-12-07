@@ -459,30 +459,39 @@ const activeShortcodeRef = useRef(null);
   // DIRECT STREAM DOWNLOAD HANDLER WITH PROGRESS (SAFARI SAFE)
   // ==========================================================
   const handleDownloadFile = async (mediaItem) => {
-    const targetStreamUrl = mediaItem?.downloadUrl || mediaItem?.previewUrl;
-    if (!targetStreamUrl) return;
+    const candidates = [mediaItem?.downloadUrl, mediaItem?.previewUrl].filter(
+      (u, idx, arr) => u && arr.indexOf(u) === idx
+    );
+    if (candidates.length === 0) return;
 
     setDownloadingId(mediaItem.id);
-    setDownloadProgress(25);
+    setDownloadProgress(20);
+    setError('');
 
-    const initialExt = mediaItem.type === "photo" ? "jpg" : "mp4";
-    const baseFilename = `Free_Instagram_Media_${result?.shortcode || "post"}_${(mediaItem.index ?? 0) + 1}`;
-    const proxyUrl = `/api/instagram?downloadUrl=${encodeURIComponent(
-      targetStreamUrl
-    )}&filename=${encodeURIComponent(`${baseFilename}.${initialExt}`)}`;
+    const isVideo = mediaItem.type === 'video';
+    const initialExt = isVideo ? 'mp4' : 'jpg';
+    const baseFilename = `Free_Instagram_Media_${result?.shortcode || 'post'}_${(mediaItem.index ?? 0) + 1}`;
 
-    try {
-      const response = await fetch(proxyUrl);
-      const contentType = (response.headers.get("content-type") || "").toLowerCase();
-      if (!response.ok || contentType.includes("application/json") || contentType.includes("text/html")) {
-        throw new Error("Fallback to direct CDN stream");
-      }
+    let downloaded = false;
 
-      const contentLength = response.headers.get("content-length");
-      const total = contentLength ? parseInt(contentLength, 10) : 0;
-      let loaded = 0;
+    for (const streamUrl of candidates) {
+      const proxyUrl = `/api/instagram?downloadUrl=${encodeURIComponent(
+        streamUrl
+      )}&filename=${encodeURIComponent(`${baseFilename}.${initialExt}`)}`;
 
-      if (response.body) {
+      try {
+        const response = await fetch(proxyUrl);
+        const contentType = (response.headers.get('content-type') || '').toLowerCase();
+        if (!response.ok || contentType.includes('application/json') || contentType.includes('text/html')) {
+          continue;
+        }
+
+        const contentLength = response.headers.get('content-length');
+        const total = contentLength ? parseInt(contentLength, 10) : 0;
+        let loaded = 0;
+
+        if (!response.body) continue;
+
         const reader = response.body.getReader();
         const chunks = [];
 
@@ -502,27 +511,27 @@ const activeShortcodeRef = useRef(null);
         const headerBytes = new Uint8Array(await rawBlob.slice(0, 32).arrayBuffer());
         const headerText = new TextDecoder().decode(headerBytes);
 
-        if (headerText.trim().startsWith("<") || headerText.trim().startsWith("{")) {
-          throw new Error("Invalid HTML/JSON payload");
+        if (headerText.trim().startsWith('<') || headerText.trim().startsWith('{')) {
+          continue;
         }
 
-        // Detect true file extension from magic bytes so photos NEVER get saved as .mp4
         const isJpeg = headerBytes.length >= 3 && headerBytes[0] === 0xff && headerBytes[1] === 0xd8 && headerBytes[2] === 0xff;
         const isPng = headerBytes.length >= 4 && headerBytes[0] === 0x89 && headerBytes[1] === 0x50 && headerBytes[2] === 0x4e && headerBytes[3] === 0x47;
-        const isWebp = headerText.startsWith("RIFF") && headerText.includes("WEBP");
-        const isImage = isJpeg || isPng || isWebp || contentType.includes("image/");
+        const isWebp = headerText.startsWith('RIFF') && headerText.includes('WEBP');
+        const isImage = isJpeg || isPng || isWebp || contentType.includes('image/');
 
-        if (!isImage && !headerText.includes("ftyp")) {
-          throw new Error("Missing MP4 ftyp header");
+        // Never save an image if the user clicked Download Video
+        if (isVideo && (isImage || !headerText.includes('ftyp'))) {
+          continue;
         }
 
-        const finalExt = isPng ? "png" : isWebp ? "webp" : isImage ? "jpg" : "mp4";
-        const finalMime = isPng ? "image/png" : isWebp ? "image/webp" : isImage ? "image/jpeg" : "video/mp4";
+        const finalExt = isPng ? 'png' : isWebp ? 'webp' : isImage ? 'jpg' : 'mp4';
+        const finalMime = isPng ? 'image/png' : isWebp ? 'image/webp' : isImage ? 'image/jpeg' : 'video/mp4';
         const finalFilename = `${baseFilename}.${finalExt}`;
 
         const typedBlob = new Blob(chunks, { type: finalMime });
         const blobUrl = URL.createObjectURL(typedBlob);
-        const a = document.createElement("a");
+        const a = document.createElement('a');
         a.href = blobUrl;
         a.download = finalFilename;
         document.body.appendChild(a);
@@ -530,26 +539,22 @@ const activeShortcodeRef = useRef(null);
         document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
         setDownloadProgress(100);
-      } else {
-        throw new Error("No readable stream");
+        downloaded = true;
+        break;
+      } catch {
+        continue;
       }
-    } catch {
-      const a = document.createElement("a");
-      a.href = targetStreamUrl;
-      a.download = `${baseFilename}.${initialExt}`;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    } finally {
-      setTimeout(() => {
-        setDownloadingId(null);
-        setDownloadProgress(0);
-      }, 600);
     }
-  };
 
+    if (!downloaded) {
+      setError('Download stream expired or unavailable. Please re-paste the link and try again.');
+    }
+
+    setTimeout(() => {
+      setDownloadingId(null);
+      setDownloadProgress(0);
+    }, 600);
+  };
   return (
     <div className="min-h-screen bg-[#1F3D2B] text-[#E8DCC4] font-sans selection:bg-[#8B5CF6] selection:text-white overflow-x-hidden">
       {/* ================================================================= */}
