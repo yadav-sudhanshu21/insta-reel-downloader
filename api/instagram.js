@@ -356,7 +356,7 @@ export default async function handler(req, res) {
   // =========================================================================
   // MODE 1: DIRECT FILE DOWNLOAD STREAM PROXY (/api/instagram?downloadUrl=...)
   // =========================================================================
-  if (downloadUrl) {
+    if (downloadUrl) {
     if (!isSafeHttpUrl(downloadUrl)) {
       return res.status(400).json({ error: 'Invalid download URL' });
     }
@@ -372,50 +372,38 @@ export default async function handler(req, res) {
           },
           redirect: 'follow'
         },
-        12000
+        15000
       );
 
       const contentType = (response.headers.get('content-type') || '').toLowerCase();
-      if (!response.ok || contentType.includes('text/html') || contentType.includes('application/json')) {
+      if (!response.ok || !response.body || contentType.includes('text/html') || contentType.includes('application/json')) {
         return res.status(502).json({ error: 'Upstream returned non-media response' });
       }
 
-      const arrayBuffer = await response.arrayBuffer();
-      const buffer = Buffer.from(arrayBuffer);
-
-      if (buffer.length < 256) {
-        return res.status(502).json({ error: 'Upstream returned empty or truncated file' });
+      const reader = response.body.getReader();
+      const { done, value: firstChunk } = await reader.read();
+      if (done || !firstChunk || firstChunk.length < 16) {
+        reader.cancel();
+        return res.status(502).json({ error: 'Upstream returned empty file' });
       }
 
-      const headAscii = buffer.subarray(0, 64).toString('utf8').trim().toLowerCase();
+      const headBuf = Buffer.from(firstChunk);
+      const headAscii = headBuf.subarray(0, 64).toString('utf8').trim().toLowerCase();
       if (headAscii.startsWith('<!doctype') || headAscii.startsWith('<html') || headAscii.startsWith('{')) {
+        reader.cancel();
         return res.status(502).json({ error: 'Upstream returned HTML/JSON instead of media' });
       }
 
-      const isJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
-      const isPng =
-        buffer.length >= 4 &&
-        buffer[0] === 0x89 &&
-        buffer[1] === 0x50 &&
-        buffer[2] === 0x4e &&
-        buffer[3] === 0x47;
-      const isWebp =
-        buffer.length >= 12 &&
-        buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
-        buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+      const isJpeg = headBuf[0] === 0xff && headBuf[1] === 0xd8 && headBuf[2] === 0xff;
+      const isPng = headBuf[0] === 0x89 && headBuf[1] === 0x50 && headBuf[2] === 0x4e && headBuf[3] === 0x47;
+      const isWebp = headBuf.subarray(0, 4).toString('ascii') === 'RIFF' && headBuf.subarray(8, 12).toString('ascii') === 'WEBP';
       const isRealImage = isJpeg || isPng || isWebp || contentType.includes('image/');
-      const hasMp4Header = buffer.subarray(0, 32).includes(Buffer.from('ftyp'));
+      const hasMp4Header = headBuf.subarray(0, 32).includes(Buffer.from('ftyp'));
 
-      // Strictly prevent downloading a poster image when a video (.mp4) was requested
       const requestedVideo = /\.mp4$/i.test(filename || '');
       if (requestedVideo && (isRealImage || !hasMp4Header)) {
-        return res.status(502).json({
-          error: 'Upstream returned a poster image instead of an MP4 video stream'
-        });
-      }
-
-      if (!isRealImage && !hasMp4Header && !contentType.includes('video/')) {
-        return res.status(502).json({ error: 'Invalid media binary header' });
+        reader.cancel();
+        return res.status(502).json({ error: 'Upstream returned poster image instead of MP4 video' });
       }
 
       const trueExt = isPng ? 'png' : isWebp ? 'webp' : isRealImage ? 'jpg' : 'mp4';
@@ -423,20 +411,29 @@ export default async function handler(req, res) {
       const baseName = (filename || 'Free_Instagram_Media')
         .replace(/\.(mp4|jpg|jpeg|png|webp)$/i, '')
         .replace(/[^a-zA-Z0-9._-]/g, '_');
-      const cleanName = `${baseName}.${trueExt}`;
 
       res.setHeader('Content-Type', trueMime);
-      res.setHeader('X-Media-Ext', trueExt);
-      res.setHeader('Content-Disposition', `attachment; filename="${cleanName}"`);
-      res.setHeader('Content-Length', buffer.length);
+      res.setHeader('Content-Disposition', `attachment; filename="${baseName}.${trueExt}"`);
+      const contentLength = response.headers.get('content-length');
+      if (contentLength) res.setHeader('Content-Length', contentLength);
 
-      return res.status(200).send(buffer);
+      res.status(200);
+      res.write(headBuf);
+
+      while (true) {
+        const { done: chunkDone, value } = await reader.read();
+        if (chunkDone) break;
+        res.write(Buffer.from(value));
+      }
+      return res.end();
     } catch {
-      return res.status(502).json({ error: 'Proxy fetch failed' });
+      if (!res.headersSent) {
+        return res.status(502).json({ error: 'Proxy stream failed' });
+      }
+      return res.end();
     }
   }
-
-  // =========================================================================
+  // ======================================================================
   // MODE 2: PARALLEL MULTI-SERVER INSTAGRAM EXTRACTOR
   // =========================================================================
   if (!shortcode || !/^[A-Za-z0-9_-]{5,25}$/.test(shortcode)) {
@@ -670,6 +667,7 @@ export default async function handler(req, res) {
       runEmbedParser()
     ]);
 
+    res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
     return res.status(200).json(fastestResult);
   } catch {
     // Fallback: GraphQL API (Full carousel + single post + Reel support)
