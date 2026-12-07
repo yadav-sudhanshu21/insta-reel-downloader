@@ -215,15 +215,7 @@ export default function App() {
   const howItWorksRef = useRef(null);
   const inputRef = useRef(null);
 
-  useEffect(() => {
-    if (!document.getElementById('btch-sdk-script')) {
-      const script = document.createElement('script');
-      script.id = 'btch-sdk-script';
-      script.src = 'https://cdn.jsdelivr.net/npm/btch-downloader@6.4.0/dist/browser/index.min.js';
-      script.async = true;
-      document.body.appendChild(script);
-    }
-  }, []);
+  
 
   // ==========================================
   // MULTI-SERVER INSTAGRAM EXTRACTION ENGINE
@@ -238,7 +230,8 @@ export default function App() {
       if (apiRes.ok) {
         const data = await apiRes.json();
         if (data && data.status === 'ok' && Array.isArray(data.items) && data.items.length > 0) {
-          const mediaItems = data.items.map((item, idx) => {
+          const rawItems = (type === "reel" || type === "tv") ? [data.items[0]] : data.items;
+          const mediaItems = rawItems.map((item, idx) => {
             const isVid = item.type === 'video';
             const primaryStream = isVid ? item.videoUrl : item.imageUrl;
             const secondaryStream = item.server2Url || primaryStream;
@@ -265,33 +258,7 @@ export default function App() {
       // Continue to Engine 2
     }
 
-    try {
-      const btch = window.btch || window.btchDownloader;
-      if (btch && typeof btch.igdl === 'function') {
-        const res = await btch.igdl(cleanUrl);
-        const list = Array.isArray(res) ? res : res?.result || res?.data || [];
-        if (Array.isArray(list) && list.length > 0 && list[0]?.url) {
-          const mediaItems = list.map((item, idx) => ({
-            index: idx,
-            id: `ig-${shortcode}-${idx}`,
-            type: 'video',
-            thumbnail: item.thumbnail || '',
-            previewUrl: item.url,
-            downloadUrl: list[1]?.url || item.url,
-            ext: 'MP4'
-          }));
-
-          return {
-            shortcode,
-            postType: type.toUpperCase(),
-            authorHandle: 'instagram',
-            mediaItems
-          };
-        }
-      }
-    } catch (e) {
-      // Continue to Engine 3
-    }
+    
 
     const embedCaptionedUrl = `https://www.instagram.com/p/${shortcode}/embed/captioned/`;
     const kkUrl = `https://kkinstagram.com/reel/${shortcode}`;
