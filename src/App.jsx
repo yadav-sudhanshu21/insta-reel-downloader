@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
+
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Download,
   Sparkles,
@@ -14,7 +15,7 @@ import {
   Play,
   X
 } from 'lucide-react';
-
+ 
 // ============================================================================
 // ISOLATED ADSTERRA BANNER COMPONENT (Prevents atOptions Global Collisions)
 // ============================================================================
@@ -40,7 +41,7 @@ function AdsterraBanner({ adKey, width, height, scriptSrc }) {
     <script data-cfasync="false" src="${scriptSrc}"></script>
   </body>
 </html>`;
-
+ 
   return (
     <div
       className="overflow-hidden rounded-xl flex items-center justify-center"
@@ -59,7 +60,7 @@ function AdsterraBanner({ adKey, width, height, scriptSrc }) {
     </div>
   );
 }
-
+ 
 // ==========================================
 // INSTAGRAM URL PARSER & SHORTCODE EXTRACTOR
 // ==========================================
@@ -68,7 +69,7 @@ function parseInstagramUrl(input) {
     return { valid: false, reason: 'Please paste an Instagram Reel, Post, or Carousel link.' };
   }
   const trimmed = input.trim();
-
+ 
   // Check if it's even a URL or Instagram domain
   if (!/(instagram\.com|instagr\.am|vxinstagram\.com)/i.test(trimmed)) {
     return {
@@ -76,7 +77,7 @@ function parseInstagramUrl(input) {
       reason: 'Link is not correct. Please paste a valid Instagram URL (e.g., https://www.instagram.com/reel/...).'
     };
   }
-
+ 
   // Catch non-downloadable Instagram links specifically
   if (/instagram\.com\/stories\//i.test(trimmed)) {
     return {
@@ -90,23 +91,23 @@ function parseInstagramUrl(input) {
       reason: 'This is a general Instagram page, not a specific post or Reel. Open a specific post, copy its link, and paste it here.'
     };
   }
-
+ 
   const urlMatch = trimmed.match(
     /(https?:\/\/(?:www\.)?(?:instagram\.com|instagr\.am|vxinstagram\.com)\/[^\s]+)/i
   );
   const candidate = urlMatch ? urlMatch[1] : trimmed;
-
+ 
   const regex =
     /(?:https?:\/\/)?(?:www\.)?(?:instagram\.com|instagr\.am|vxinstagram\.com)\/(?:[A-Za-z0-9_.]+\/)?(reel|reels|p|tv)\/([A-Za-z0-9_-]{5,25})/i;
   const match = candidate.match(regex);
-
+ 
   if (!match) {
     return {
       valid: false,
       reason: 'Link is not correct or points to a profile page. Please paste a direct link to an Instagram Reel (/reel/), Post (/p/), or Video (/tv/).'
     };
   }
-
+ 
   const rawType = match[1].toLowerCase();
   const normalizedType = rawType === 'reels' ? 'reel' : rawType;
   return {
@@ -116,57 +117,75 @@ function parseInstagramUrl(input) {
     cleanUrl: `https://www.instagram.com/${normalizedType}/${match[2]}/`
   };
 }
-
+ 
 // ============================================================================
 // SAFE THUMBNAIL + VIDEO PREVIEW PLAYER (Fixes Safari Black Screen)
 // ============================================================================
 function MediaPreviewPlayer({ mediaItem }) {
   const [isPlaying, setIsPlaying] = useState(false);
-  const [proxyFailed, setProxyFailed] = useState(false);
-  const [rawFailed, setRawFailed] = useState(false);
+  const [imgStage, setImgStage] = useState(0);
   const [videoFailed, setVideoFailed] = useState(false);
-
-  const rawThumb = mediaItem.thumbnail || mediaItem.previewUrl || '';
+ 
+  const isPhoto = mediaItem.type === 'photo';
+ 
+  const rawThumb = isPhoto
+    ? mediaItem.thumbnail || mediaItem.previewUrl || ''
+    : mediaItem.thumbnail || '';
+ 
   const proxiedThumb =
     rawThumb && rawThumb.startsWith('http')
       ? `/api/instagram?proxyImage=${encodeURIComponent(rawThumb)}`
       : '';
-
-  const activePoster = !proxyFailed && proxiedThumb ? proxiedThumb : !rawFailed ? rawThumb : '';
-
-  if (mediaItem.type === 'photo') {
+ 
+  const activeImgSrc =
+    imgStage === 0
+      ? rawThumb
+      : imgStage === 1
+        ? proxiedThumb
+        : '';
+ 
+  const handleImgError = () => {
+    setImgStage((prev) => Math.min(prev + 1, 2));
+  };
+ 
+  // PHOTO MODE
+  if (isPhoto) {
     return (
       <div className="w-full h-full relative flex items-center justify-center bg-[#162D1F] overflow-hidden">
-        {activePoster ? (
+        {activeImgSrc ? (
           <img
-            src={activePoster}
+            key={activeImgSrc}
+            src={activeImgSrc}
             alt="Instagram Photo Preview"
             referrerPolicy="no-referrer"
-            onError={() => {
-              if (!proxyFailed) setProxyFailed(true);
-              else setRawFailed(true);
-            }}
+            loading="eager"
+            onError={handleImgError}
             className="w-full h-full object-contain"
           />
         ) : (
           <div className="flex flex-col items-center justify-center text-[#E8DCC4]/80 p-4 text-center">
             <Sparkles className="w-7 h-7 text-[#8B5CF6] mb-2" />
-            <span className="text-xs font-semibold">High-Res Photo Ready</span>
+            <span className="text-xs font-semibold">
+              High-Res Photo Ready
+            </span>
           </div>
         )}
-        <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-black/75 text-[#E8DCC4] text-[10px] font-bold tracking-wider uppercase backdrop-blur-xs">
+ 
+        <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-black/75 text-[#E8DCC4] text-[10px] font-bold tracking-wider uppercase">
           PHOTO • JPG
         </span>
       </div>
     );
   }
-
+ 
+  // VIDEO PLAYER MODE
   if (isPlaying && !videoFailed && mediaItem.previewUrl) {
     return (
       <video
         key={mediaItem.previewUrl}
         src={mediaItem.previewUrl}
-        poster={activePoster}
+        poster={activeImgSrc || undefined}
+        referrerPolicy="no-referrer"
         controls
         autoPlay
         playsInline
@@ -178,7 +197,8 @@ function MediaPreviewPlayer({ mediaItem }) {
       />
     );
   }
-
+ 
+  // VIDEO THUMBNAIL MODE
   return (
     <div
       onClick={() => {
@@ -188,36 +208,48 @@ function MediaPreviewPlayer({ mediaItem }) {
       }}
       className="w-full h-full relative flex items-center justify-center bg-[#162D1F] cursor-pointer group overflow-hidden"
     >
-      {activePoster ? (
+      {activeImgSrc ? (
         <img
-          src={activePoster}
+          key={activeImgSrc}
+          src={activeImgSrc}
           alt="Instagram Video Poster"
           referrerPolicy="no-referrer"
-          onError={() => {
-            if (!proxyFailed) setProxyFailed(true);
-            else setRawFailed(true);
-          }}
+          loading="eager"
+          onError={handleImgError}
           className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+        />
+      ) : mediaItem.previewUrl && !videoFailed ? (
+        <video
+          src={`${mediaItem.previewUrl}#t=0.1`}
+          referrerPolicy="no-referrer"
+          preload="metadata"
+          muted
+          playsInline
+          onError={() => setVideoFailed(true)}
+          className="w-full h-full object-cover pointer-events-none"
         />
       ) : (
         <div className="flex flex-col items-center justify-center text-[#E8DCC4]/80 p-4 text-center">
           <Sparkles className="w-7 h-7 text-[#8B5CF6] mb-2" />
-          <span className="text-xs font-semibold">Instagram HD Video Ready</span>
+          <span className="text-xs font-semibold">
+            Instagram HD Video Ready
+          </span>
         </div>
       )}
-
+ 
       <div className="absolute inset-0 bg-black/25 group-hover:bg-black/35 transition flex items-center justify-center">
         <div className="w-14 h-14 rounded-full bg-[#8B5CF6] group-hover:bg-[#7c4dff] text-white flex items-center justify-center shadow-2xl transition-transform group-hover:scale-105">
           <Play className="w-6 h-6 fill-white ml-0.5" />
         </div>
       </div>
-
-      <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-black/75 text-[#E8DCC4] text-[10px] font-bold tracking-wider uppercase backdrop-blur-xs">
+ 
+      <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-black/75 text-[#E8DCC4] text-[10px] font-bold tracking-wider uppercase">
         {mediaItem.qualityLabel || 'VIDEO • MP4'}
       </span>
     </div>
   );
-
+}
+ 
 const FAQ_ITEMS = [
   {
     q: 'Is Free Instagram Video Downloader completely free to use?',
@@ -244,38 +276,55 @@ const FAQ_ITEMS = [
     a: 'Never. We do not keep download history or store any user videos on our servers. Every file is streamed in real time directly to your device.'
   }
 ];
-
+ 
 export default function App() {
   const [urlInput, setUrlInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
   const [downloadingId, setDownloadingId] = useState(null);
-  const [downloadProgress, setDownloadProgress] = useState(0);
   const [activeModal, setActiveModal] = useState(null);
   const [openFaqIndex, setOpenFaqIndex] = useState(0);
-
+ 
   const extractorRef = useRef(null);
   const resultSectionRef = useRef(null);
   const howItWorksRef = useRef(null);
   const inputRef = useRef(null);
-
-  
-
+ 
+  // Latest-request-wins guard + debounce timer for auto-submit
+  const requestIdRef = useRef(0);
+  const debounceRef = useRef(null);
+ 
+  useEffect(() => {
+    return () => clearTimeout(debounceRef.current);
+  }, []);
+ 
+  // Cancels any in-flight / pending extraction so it cannot repopulate the page
+  const cancelPendingExtraction = () => {
+    clearTimeout(debounceRef.current);
+    requestIdRef.current += 1;
+    setLoading(false);
+  };
+ 
   // ==========================================
   // MULTI-SERVER INSTAGRAM EXTRACTION ENGINE
   // ==========================================
   const fetchLiveInstagramMedia = async (parsed) => {
-    const { shortcode, type, cleanUrl } = parsed;
-
+    const { shortcode, type } = parsed;
+ 
+    // ENGINE 1: own API route (with timeout so we can reach the fallback)
+    const apiController = new AbortController();
+    const apiTimer = setTimeout(() => apiController.abort(), 12000);
     try {
       const apiRes = await fetch(
-        `/api/instagram?shortcode=${encodeURIComponent(shortcode)}&type=${encodeURIComponent(type)}`
+        `/api/instagram?shortcode=${encodeURIComponent(shortcode)}&type=${encodeURIComponent(type)}`,
+        { signal: apiController.signal }
       );
+      clearTimeout(apiTimer);
       if (apiRes.ok) {
         const data = await apiRes.json();
         if (data && data.status === 'ok' && Array.isArray(data.items) && data.items.length > 0) {
-          const rawItems = (type === "reel" || type === "tv") ? [data.items[0]] : data.items;
+          const rawItems = type === 'reel' || type === 'tv' ? [data.items[0]] : data.items;
           const mediaItems = rawItems.map((item, idx) => {
             const isVid = item.type === 'video';
             const primaryStream = isVid ? item.videoUrl : item.imageUrl;
@@ -290,7 +339,7 @@ export default function App() {
               ext: isVid ? 'MP4' : 'JPG'
             };
           });
-
+ 
           return {
             shortcode,
             postType: mediaItems.length > 1 ? 'CAROUSEL' : type.toUpperCase(),
@@ -300,14 +349,14 @@ export default function App() {
         }
       }
     } catch (e) {
+      clearTimeout(apiTimer);
       // Continue to Engine 2
     }
-
-    
-
-    const embedCaptionedUrl = `https://www.instagram.com/p/${shortcode}/embed/captioned/`;
-    const kkUrl = `https://kkinstagram.com/reel/${shortcode}`;
-
+ 
+    // ENGINE 2: public embed / mirror pages through CORS proxies
+    const embedCaptionedUrl = `https://www.instagram.com/${type}/${shortcode}/embed/captioned/`;
+    const kkUrl = `https://kkinstagram.com/${type}/${shortcode}`;
+ 
     const fetchTextWithTimeout = async (url, timeoutMs = 6500) => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -321,28 +370,28 @@ export default function App() {
         return null;
       }
     };
-
+ 
     const responses = await Promise.allSettled([
       fetchTextWithTimeout(`https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(embedCaptionedUrl)}`),
       fetchTextWithTimeout(`https://api.allorigins.win/raw?url=${encodeURIComponent(embedCaptionedUrl)}`),
       fetchTextWithTimeout(`https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(kkUrl)}`)
     ]);
-
+ 
     const decodeEscapes = (str) =>
       str
         .replace(/\\u0026/g, '&')
         .replace(/\\u0025/g, '%')
         .replace(/\\\//g, '/')
         .replace(/&amp;/g, '&');
-
+ 
     let fallbackHandle = 'instagram';
-
+ 
     for (const r of responses) {
       if (r.status !== 'fulfilled' || !r.value) continue;
       const html = r.value;
       const videos = [];
       const images = [];
-
+ 
       for (const m of html.matchAll(/\\?"video_url\\?"\s*:\s*\\?"([^"\\]+)\\?"/g)) {
         videos.push(decodeEscapes(m[1]));
       }
@@ -353,21 +402,21 @@ export default function App() {
         html.match(/property="og:video(?::secure_url)?"\s+content="([^"]+)"/i) ||
         html.match(/content="([^"]+)"\s+property="og:video(?::secure_url)?"/i);
       if (ogVideo?.[1]) videos.push(decodeEscapes(ogVideo[1]));
-
+ 
       for (const m of html.matchAll(/\\?"display_url\\?"\s*:\s*\\?"([^"\\]+)\\?"/g)) {
         images.push(decodeEscapes(m[1]));
       }
       const embedImgMatch = html.match(/class="EmbeddedMediaImage"[^>]+src="([^"]+)"/);
       if (embedImgMatch?.[1]) images.push(decodeEscapes(embedImgMatch[1]));
-
+ 
       const userMatch =
         html.match(/\\?"username\\?"\s*:\s*\\?"([^"\\]+)\\?"/) ||
         html.match(/class="UsernameText"[^>]*>([^<]+)</);
       if (userMatch) fallbackHandle = userMatch[1].trim();
-
+ 
       const uniqueVideos = [...new Set(videos)].filter((u) => u.startsWith('http'));
       const uniqueImages = [...new Set(images)].filter((u) => u.startsWith('http'));
-
+ 
       if (uniqueVideos.length > 0 || (type === 'p' && uniqueImages.length > 0)) {
         const isVid = uniqueVideos.length > 0;
         const primaryUrl = uniqueVideos[0] || uniqueImages[0];
@@ -389,59 +438,59 @@ export default function App() {
         };
       }
     }
-
+ 
     throw new Error(
       'Could not extract this link. Please make sure the Instagram Reel or post is public and try again.'
     );
   };
-
-const activeShortcodeRef = useRef(null);
-
+ 
   const handleExtract = async (e, customUrl) => {
     if (e) e.preventDefault();
+    clearTimeout(debounceRef.current);
     const targetUrl = (customUrl ?? urlInput).trim();
     setError('');
-
+ 
     const parsed = parseInstagramUrl(targetUrl);
     if (!parsed.valid) {
+      requestIdRef.current += 1;
+      setLoading(false);
       setResult(null);
       setError(parsed.reason);
       return;
     }
-
-    // Prevent duplicate concurrent fetches for the exact same shortcode
-    if (loading && activeShortcodeRef.current === parsed.shortcode) return;
-    activeShortcodeRef.current = parsed.shortcode;
-
+ 
+    const myId = ++requestIdRef.current; // latest request wins
     setLoading(true);
     try {
       const data = await fetchLiveInstagramMedia(parsed);
+      if (myId !== requestIdRef.current) return;
       setResult(data);
       setTimeout(() => {
         resultSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 150);
     } catch (err) {
+      if (myId !== requestIdRef.current) return;
       setResult(null);
       setError(
         err.message ||
           'Link is not correct or the post is private. Please check the URL and make sure the account is public.'
       );
     } finally {
-      setLoading(false);
-      activeShortcodeRef.current = null;
+      if (myId === requestIdRef.current) setLoading(false);
     }
   };
-
+ 
   const handleInputChange = (e) => {
     const val = e.target.value;
     setUrlInput(val);
     setError('');
-    const parsed = parseInstagramUrl(val);
-    if (parsed.valid && !loading) {
-      handleExtract(null, val);
+    clearTimeout(debounceRef.current);
+    if (parseInstagramUrl(val).valid) {
+      // Debounce so half-typed or edited links don't fire partial requests
+      debounceRef.current = setTimeout(() => handleExtract(null, val), 400);
     }
   };
-
+ 
   const handlePasteClipboard = async () => {
     try {
       const text = await navigator.clipboard.readText();
@@ -454,33 +503,40 @@ const activeShortcodeRef = useRef(null);
       inputRef.current?.focus();
     }
   };
-
+ 
   // ==========================================================
-  // DIRECT STREAM DOWNLOAD HANDLER WITH PROGRESS (SAFARI SAFE)
+  // DIRECT STREAM DOWNLOAD HANDLER (SAFARI SAFE)
+  // Returns a promise so "Download All" can run files one by one.
   // ==========================================================
-    const handleDownloadFile = (mediaItem) => {
+  const handleDownloadFile = (mediaItem) => {
     const streamUrl = mediaItem?.downloadUrl || mediaItem?.previewUrl;
-    if (!streamUrl) return;
-
+    if (!streamUrl) return Promise.resolve();
+ 
     setDownloadingId(mediaItem.id);
     setError('');
-
+ 
     const isVideo = mediaItem.type === 'video';
     const ext = isVideo ? 'mp4' : 'jpg';
     const baseFilename = `Free_Instagram_Media_${result?.shortcode || 'post'}_${(mediaItem.index ?? 0) + 1}`;
     const proxyUrl = `/api/instagram?downloadUrl=${encodeURIComponent(
       streamUrl
     )}&filename=${encodeURIComponent(`${baseFilename}.${ext}`)}`;
-
+ 
     const a = document.createElement('a');
     a.href = proxyUrl;
     a.download = `${baseFilename}.${ext}`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-
-    setTimeout(() => setDownloadingId(null), 1200);
-  };   
+ 
+    return new Promise((resolve) =>
+      setTimeout(() => {
+        setDownloadingId(null);
+        resolve();
+      }, 1200)
+    );
+  };
+ 
   return (
     <div className="min-h-screen bg-[#1F3D2B] text-[#E8DCC4] font-sans selection:bg-[#8B5CF6] selection:text-white overflow-x-hidden">
       {/* ================================================================= */}
@@ -494,12 +550,12 @@ const activeShortcodeRef = useRef(null);
             backgroundSize: '20px 20px'
           }}
         />
-
+ 
         <div
           className="pointer-events-none absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[560px] h-[260px] rounded-full blur-[130px] opacity-20"
           style={{ background: '#8B5CF6' }}
         />
-
+ 
         <div
           className="pointer-events-none absolute inset-x-0 bottom-0 h-72"
           style={{
@@ -507,13 +563,14 @@ const activeShortcodeRef = useRef(null);
               'linear-gradient(to bottom, rgba(31, 61, 43, 0) 0%, rgba(139, 146, 118, 0.42) 52%, #E8DCC4 100%)'
           }}
         />
-
+ 
         {/* CLEAN TOP HEADER */}
         <header className="relative z-20 max-w-6xl w-full mx-auto px-6 pt-7 flex items-center justify-between">
           <a
             href="#top"
             onClick={(e) => {
               e.preventDefault();
+              cancelPendingExtraction();
               setResult(null);
               setError('');
               setUrlInput('');
@@ -527,7 +584,7 @@ const activeShortcodeRef = useRef(null);
               Free Instagram Video Downloader
             </span>
           </a>
-
+ 
           <button
             type="button"
             onClick={handlePasteClipboard}
@@ -537,7 +594,7 @@ const activeShortcodeRef = useRef(null);
             <span>Paste link</span>
           </button>
         </header>
-
+ 
         {/* CENTER HERO CONTENT */}
         <div
           ref={extractorRef}
@@ -546,11 +603,11 @@ const activeShortcodeRef = useRef(null);
           <h1 className="text-4xl sm:text-6xl md:text-[64px] font-bold tracking-tight text-[#E8DCC4] leading-[1.08] max-w-3xl">
             Instagram Video Download
           </h1>
-
+ 
           <p className="mt-5 text-base sm:text-lg text-[#E8DCC4]/85 max-w-xl leading-relaxed font-normal">
             just paste the link and download in highest quality with one click
           </p>
-
+ 
           {/* AUTO-SUBMIT INPUT BAR */}
           <form
             onSubmit={(e) => handleExtract(e)}
@@ -566,11 +623,12 @@ const activeShortcodeRef = useRef(null);
               placeholder="Paste Instagram link here..."
               className="w-full bg-transparent px-5 py-2.5 text-sm text-[#E8DCC4] placeholder-[#E8DCC4]/45 focus:outline-none"
             />
-
+ 
             {urlInput && (
               <button
                 type="button"
                 onClick={() => {
+                  cancelPendingExtraction();
                   setUrlInput('');
                   setError('');
                   setResult(null);
@@ -581,7 +639,7 @@ const activeShortcodeRef = useRef(null);
                 Clear
               </button>
             )}
-
+ 
             {loading ? (
               <div className="shrink-0 px-6 py-3 rounded-full bg-[#8B5CF6] text-white font-semibold text-xs sm:text-sm flex items-center gap-2 shadow-md">
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -609,7 +667,7 @@ const activeShortcodeRef = useRef(null);
               </button>
             )}
           </form>
-
+ 
           {error && (
             <div className="mt-5 max-w-xl w-full px-5 py-3 rounded-2xl bg-[#162D1F]/95 border border-[#8B5CF6]/60 text-[#E8DCC4] text-xs flex items-center justify-center gap-2.5 shadow-lg">
               <AlertCircle className="w-4 h-4 text-[#8B5CF6] shrink-0" />
@@ -617,10 +675,10 @@ const activeShortcodeRef = useRef(null);
             </div>
           )}
         </div>
-
+ 
         <div className="h-4" />
       </section>
-
+ 
       {/* ================================================================= */}
       {/* SAND BEIGE SURFACE SECTION: MEDIA CARD, AD SLOTS, SEO GUIDE & FAQ */}
       {/* ================================================================= */}
@@ -665,11 +723,11 @@ const activeShortcodeRef = useRef(null);
                         Media #{itemIdx + 1} ({mediaItem.type.toUpperCase()})
                       </div>
                     )}
-
+ 
                     <div className="w-full rounded-2xl overflow-hidden bg-black border border-[#E8DCC4]/15 aspect-[9/14] max-h-[420px] relative flex items-center justify-center shadow-inner">
                       <MediaPreviewPlayer mediaItem={mediaItem} />
                     </div>
-
+ 
                     <div className="mt-4 w-full">
                       <button
                         type="button"
@@ -680,17 +738,17 @@ const activeShortcodeRef = useRef(null);
                         {downloadingId === mediaItem.id ? (
                           <>
                             <Loader2 className="w-4 h-4 animate-spin" />
-                            <span>DOWNLOADING... {downloadProgress}%</span>
+                            <span>DOWNLOADING...</span>
                           </>
                         ) : (
                           <>
                             <Download className="w-4 h-4" />
-                            <span>{mediaItem.type === "photo" ? "DOWNLOAD PHOTO" : "DOWNLOAD VIDEO"}</span>
+                            <span>{mediaItem.type === 'photo' ? 'DOWNLOAD PHOTO' : 'DOWNLOAD VIDEO'}</span>
                           </>
                         )}
                       </button>
                     </div>
-
+ 
                     {/* 300x250 ADSTERRA BANNER INSIDE RESULT CARD (BELOW DOWNLOAD BUTTON) */}
                     {itemIdx === 0 && (
                       <div className="mt-4 pt-3 border-t border-[#E8DCC4]/10 w-full flex flex-col items-center">
@@ -708,11 +766,12 @@ const activeShortcodeRef = useRef(null);
                   </div>
                 ))}
               </div>
-
+ 
               <div className="mt-6 text-center">
                 <button
                   type="button"
                   onClick={() => {
+                    cancelPendingExtraction();
                     setResult(null);
                     setUrlInput('');
                     setError('');
@@ -727,7 +786,7 @@ const activeShortcodeRef = useRef(null);
               </div>
             </div>
           )}
-
+ 
           {/* TOP ADSTERRA LEADERBOARD (728x90 ON DESKTOP, 300x250 ON MOBILE) */}
           <div className="pt-2 pb-6 flex flex-col items-center">
             <span className="text-[10px] uppercase tracking-widest text-[#1F3D2B]/45 mb-2">
@@ -741,16 +800,20 @@ const activeShortcodeRef = useRef(null);
                 scriptSrc="https://bellnewyork.org/22/a9b7ff6e8cc0b3c29e34836b5476473a"
               />
             </div>
-            <div className="flex md:hidden justify-center">
-              <AdsterraBanner
-                adKey="d0653ff3810e47ac4b019da956724597"
-                width={300}
-                height={250}
-                scriptSrc="https://bellnewyork.org/22/d0653ff3810e47ac4b019da956724597"
-              />
-            </div>
+            {/* Mobile slot is skipped while a result card is on screen, because the card
+                already shows this same 300x250 unit (avoids two identical units at once). */}
+            {!result && (
+              <div className="flex md:hidden justify-center">
+                <AdsterraBanner
+                  adKey="d0653ff3810e47ac4b019da956724597"
+                  width={300}
+                  height={250}
+                  scriptSrc="https://bellnewyork.org/22/d0653ff3810e47ac4b019da956724597"
+                />
+              </div>
+            )}
           </div>
-
+ 
           {/* HOW IT WORKS — MINIMALIST 3-CARD GRID */}
           <div ref={howItWorksRef} className="pt-6">
             <div className="flex flex-col md:flex-row md:items-end justify-between mb-10 gap-4">
@@ -766,7 +829,7 @@ const activeShortcodeRef = useRef(null);
                 Original quality without watermark. Save Reels, videos, carousels, and photos in highest resolution directly to your device.
               </p>
             </div>
-
+ 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
               <div className="p-7 rounded-3xl bg-[#1F3D2B] text-[#E8DCC4] flex flex-col justify-between shadow-lg">
                 <div className="w-10 h-10 rounded-full bg-[#8B5CF6]/20 border border-[#8B5CF6]/40 flex items-center justify-center text-[#8B5CF6] font-bold text-sm mb-6">
@@ -779,7 +842,7 @@ const activeShortcodeRef = useRef(null);
                   </p>
                 </div>
               </div>
-
+ 
               <div className="p-7 rounded-3xl bg-[#1F3D2B] text-[#E8DCC4] flex flex-col justify-between shadow-lg">
                 <div className="w-10 h-10 rounded-full bg-[#8B5CF6]/20 border border-[#8B5CF6]/40 flex items-center justify-center text-[#8B5CF6] font-bold text-sm mb-6">
                   02
@@ -791,7 +854,7 @@ const activeShortcodeRef = useRef(null);
                   </p>
                 </div>
               </div>
-
+ 
               <div className="p-7 rounded-3xl bg-[#1F3D2B] text-[#E8DCC4] flex flex-col justify-between shadow-lg">
                 <div className="w-10 h-10 rounded-full bg-[#8B5CF6]/20 border border-[#8B5CF6]/40 flex items-center justify-center text-[#8B5CF6] font-bold text-sm mb-6">
                   03
@@ -805,7 +868,7 @@ const activeShortcodeRef = useRef(null);
               </div>
             </div>
           </div>
-
+ 
           {/* SEO PLATFORM GUIDE SECTION */}
           <div className="pt-12 grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="p-7 rounded-3xl bg-[#1F3D2B] text-[#E8DCC4] shadow-lg space-y-4">
@@ -830,7 +893,7 @@ const activeShortcodeRef = useRef(null);
                 </li>
               </ul>
             </div>
-
+ 
             <div className="p-7 rounded-3xl bg-[#1F3D2B] text-[#E8DCC4] shadow-lg space-y-4">
               <div className="flex items-center gap-2.5 text-[#8B5CF6]">
                 <Monitor className="w-5 h-5" />
@@ -854,7 +917,7 @@ const activeShortcodeRef = useRef(null);
               </ul>
             </div>
           </div>
-
+ 
           {/* INTERACTIVE FAQ ACCORDION */}
           <div className="pt-14">
             <div className="mb-8">
@@ -865,7 +928,7 @@ const activeShortcodeRef = useRef(null);
                 Frequently Asked Questions.
               </h2>
             </div>
-
+ 
             <div className="space-y-3">
               {FAQ_ITEMS.map((item, idx) => {
                 const isOpen = openFaqIndex === idx;
@@ -900,7 +963,7 @@ const activeShortcodeRef = useRef(null);
           </div>
         </div>
       </main>
-
+ 
       {/* ================================================================= */}
       {/* PROFESSIONAL GLOBAL-BRAND FOOTER & LEGAL COMPLIANCE               */}
       {/* ================================================================= */}
@@ -921,7 +984,7 @@ const activeShortcodeRef = useRef(null);
                 &copy; {new Date().getFullYear()} Free Instagram Video Downloader. All rights reserved.
               </p>
             </div>
-
+ 
             <div className="md:col-span-3 space-y-2.5">
               <h4 className="font-bold text-[#E8DCC4] uppercase tracking-wider text-[11px]">
                 Links
@@ -959,7 +1022,7 @@ const activeShortcodeRef = useRef(null);
                 </li>
               </ul>
             </div>
-
+ 
             <div className="md:col-span-3 space-y-2.5">
               <h4 className="font-bold text-[#E8DCC4] uppercase tracking-wider text-[11px]">
                 Related Sites
@@ -978,7 +1041,7 @@ const activeShortcodeRef = useRef(null);
               </ul>
             </div>
           </div>
-
+ 
           <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-[#E8DCC4]/50 text-[11px]">
             <span>Independent web utility. Not affiliated with Instagram or Meta Platforms, Inc.</span>
             <button
@@ -991,12 +1054,12 @@ const activeShortcodeRef = useRef(null);
           </div>
         </div>
       </footer>
-
+ 
       {/* ================================================================= */}
       {/* CLEAN PRIVACY POLICY & ABOUT MODAL                                */}
       {/* ================================================================= */}
       {activeModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-[#1F3D2B] border border-[#E8DCC4]/25 text-[#E8DCC4] rounded-3xl max-w-2xl w-full max-h-[82vh] flex flex-col shadow-2xl overflow-hidden">
             <div className="px-6 py-4 bg-[#162D1F] border-b border-[#E8DCC4]/15 flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -1015,7 +1078,7 @@ const activeShortcodeRef = useRef(null);
                 <X className="w-4 h-4" />
               </button>
             </div>
-
+ 
             <div className="p-6 overflow-y-auto space-y-4 text-xs leading-relaxed text-[#E8DCC4]/80">
               {activeModal === 'privacy' ? (
                 <>
@@ -1024,7 +1087,7 @@ const activeShortcodeRef = useRef(null);
                     <strong>Free Instagram Video Downloader</strong> handles visitor data when you
                     access or use our web application.
                   </p>
-
+ 
                   <h4 className="font-bold text-sm text-[#E8DCC4] pt-2">
                     1. Anonymous Technical Telemetry
                   </h4>
@@ -1035,7 +1098,7 @@ const activeShortcodeRef = useRef(null);
                     analytics—may be processed automatically to maintain server speed and
                     reliability.
                   </p>
-
+ 
                   <h4 className="font-bold text-sm text-[#E8DCC4] pt-2">
                     2. Cookies &amp; Advertising Partners
                   </h4>
@@ -1045,7 +1108,7 @@ const activeShortcodeRef = useRef(null);
                     clear cookies at any time through your browser settings without losing access
                     to our core download tools.
                   </p>
-
+ 
                   <h4 className="font-bold text-sm text-[#E8DCC4] pt-2">
                     3. Purpose of Data Processing
                   </h4>
@@ -1059,7 +1122,7 @@ const activeShortcodeRef = useRef(null);
                       times to keep media extraction fast across mobile and desktop devices.
                     </li>
                   </ul>
-
+ 
                   <h4 className="font-bold text-sm text-[#E8DCC4] pt-2">
                     4. Intellectual Property &amp; Direct CDN Streaming
                   </h4>
@@ -1070,7 +1133,7 @@ const activeShortcodeRef = useRef(null);
                     for ensuring they have the right to save and use any downloaded content for
                     personal or authorized purposes.
                   </p>
-
+ 
                   <h4 className="font-bold text-sm text-[#E8DCC4] pt-2">5. Consent to Terms</h4>
                   <p>
                     By using this web tool, you agree to the practices described in this notice and
@@ -1092,7 +1155,7 @@ const activeShortcodeRef = useRef(null);
                 </>
               )}
             </div>
-
+ 
             <div className="px-6 py-3.5 bg-[#162D1F] border-t border-[#E8DCC4]/15 flex justify-end">
               <button
                 type="button"
