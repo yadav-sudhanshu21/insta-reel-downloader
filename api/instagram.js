@@ -1,5 +1,18 @@
 // ============================================================================
-// SAFE URL VALIDATOR (Prevents SSRF & Invalid Proxy Targets)
+// CONFIG & IN-MEMORY FAIL CACHE
+// ============================================================================
+const MAX_VIDEO_BYTES = 150 * 1024 * 1024; // 150 MB
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024;  // 15 MB
+const FAIL_CACHE_MS = 45 * 1000;           // 45 seconds
+const failedShortcodeCache = new Map();
+
+function getSingleParam(val) {
+  if (Array.isArray(val)) return typeof val[0] === 'string' ? val[0] : '';
+  return typeof val === 'string' ? val : '';
+}
+
+// ============================================================================
+// SAFE URL VALIDATOR (Prevents SSRF without breaking rotating scraper CDNs)
 // ============================================================================
 function isSafeHttpUrl(rawUrl) {
   try {
@@ -14,7 +27,8 @@ function isSafeHttpUrl(rawUrl) {
       host.startsWith('10.') ||
       host.startsWith('192.168.') ||
       /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-      host.endsWith('.local')
+      host.endsWith('.local') ||
+      host.endsWith('.internal')
     ) {
       return false;
     }
@@ -302,24 +316,37 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
   }
 }
 
+// ============================================================================
+// MAIN SERVERLESS HANDLER
+// ============================================================================
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
   }
 
-  const { shortcode, type = 'reel', downloadUrl, proxyImage, filename } = req.query;
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const shortcode = getSingleParam(req.query.shortcode).trim();
+  const rawType = getSingleParam(req.query.type).toLowerCase().trim();
+  const type = rawType === 'p' || rawType === 'tv' || rawType === 'reel' ? rawType : 'reel';
+  const downloadUrl = getSingleParam(req.query.downloadUrl).trim();
+  const proxyImage = getSingleParam(req.query.proxyImage).trim();
+  const filename = getSingleParam(req.query.filename).trim();
 
   // =========================================================================
-  // MODE 0: THUMBNAIL IMAGE PROXY (Fixes Safari & CORS Hotlink Blocks)
+  // MODE 0: STREAMING THUMBNAIL IMAGE PROXY (Supports octet-stream + Abort)
   // =========================================================================
   if (proxyImage) {
     if (!isSafeHttpUrl(proxyImage)) {
       return res.status(400).end();
     }
+    let reader = null;
     try {
       const imgRes = await fetchWithTimeout(
         proxyImage,
@@ -327,39 +354,69 @@ export default async function handler(req, res) {
           headers: {
             'User-Agent':
               'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
-            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-            Referer: 'https://www.instagram.com/'
-          }
+            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+          },
+          redirect: 'follow'
         },
-        5500
+        6000
       );
 
-      if (!imgRes.ok) {
-        return res.status(imgRes.status).end();
+      if (!imgRes.ok || !imgRes.body) {
+        return res.status(imgRes.status || 502).end();
       }
 
-      const contentType = imgRes.headers.get('content-type') || 'image/jpeg';
-      if (!contentType.toLowerCase().startsWith('image/')) {
+      const rawTypeHeader = (imgRes.headers.get('content-type') || '').toLowerCase();
+      if (
+        rawTypeHeader.includes('text/html') ||
+        rawTypeHeader.includes('application/json') ||
+        rawTypeHeader.includes('video/')
+      ) {
         return res.status(502).end();
       }
 
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      const declaredLen = parseInt(imgRes.headers.get('content-length') || '0', 10);
+      if (declaredLen > MAX_IMAGE_BYTES) {
+        return res.status(413).end();
+      }
 
-      const buffer = Buffer.from(await imgRes.arrayBuffer());
-      return res.status(200).send(buffer);
+      res.setHeader('Content-Type', rawTypeHeader.startsWith('image/') ? rawTypeHeader : 'image/jpeg');
+      res.setHeader('Cache-Control', 'public, s-maxage=86400, max-age=86400');
+
+      reader = imgRes.body.getReader();
+      let clientClosed = false;
+      res.on('close', () => {
+        clientClosed = true;
+        if (reader) reader.cancel().catch(() => {});
+      });
+
+      res.status(200);
+      let bytesSent = 0;
+      while (!clientClosed) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytesSent += value.length;
+        if (bytesSent > MAX_IMAGE_BYTES) {
+          reader.cancel().catch(() => {});
+          break;
+        }
+        res.write(Buffer.from(value));
+      }
+      return res.end();
     } catch {
-      return res.status(502).end();
+      if (reader) reader.cancel().catch(() => {});
+      if (!res.headersSent) return res.status(502).end();
+      return res.end();
     }
   }
 
   // =========================================================================
-  // MODE 1: DIRECT FILE DOWNLOAD STREAM PROXY (/api/instagram?downloadUrl=...)
+  // MODE 1: STREAMING FILE DOWNLOAD PROXY (Instant + Magic-Byte Check + Cap)
   // =========================================================================
-    if (downloadUrl) {
+  if (downloadUrl) {
     if (!isSafeHttpUrl(downloadUrl)) {
       return res.status(400).json({ error: 'Invalid download URL' });
     }
+    let reader = null;
     try {
       const response = await fetchWithTimeout(
         downloadUrl,
@@ -376,69 +433,117 @@ export default async function handler(req, res) {
       );
 
       const contentType = (response.headers.get('content-type') || '').toLowerCase();
-      if (!response.ok || !response.body || contentType.includes('text/html') || contentType.includes('application/json')) {
+      if (
+        !response.ok ||
+        !response.body ||
+        contentType.includes('text/html') ||
+        contentType.includes('application/json')
+      ) {
         return res.status(502).json({ error: 'Upstream returned non-media response' });
       }
 
-      const reader = response.body.getReader();
+      const declaredLen = parseInt(response.headers.get('content-length') || '0', 10);
+      if (declaredLen > MAX_VIDEO_BYTES) {
+        return res.status(413).json({ error: 'File exceeds maximum allowed size' });
+      }
+
+      reader = response.body.getReader();
       const { done, value: firstChunk } = await reader.read();
       if (done || !firstChunk || firstChunk.length < 16) {
-        reader.cancel();
+        reader.cancel().catch(() => {});
         return res.status(502).json({ error: 'Upstream returned empty file' });
       }
 
       const headBuf = Buffer.from(firstChunk);
       const headAscii = headBuf.subarray(0, 64).toString('utf8').trim().toLowerCase();
       if (headAscii.startsWith('<!doctype') || headAscii.startsWith('<html') || headAscii.startsWith('{')) {
-        reader.cancel();
+        reader.cancel().catch(() => {});
         return res.status(502).json({ error: 'Upstream returned HTML/JSON instead of media' });
       }
 
       const isJpeg = headBuf[0] === 0xff && headBuf[1] === 0xd8 && headBuf[2] === 0xff;
-      const isPng = headBuf[0] === 0x89 && headBuf[1] === 0x50 && headBuf[2] === 0x4e && headBuf[3] === 0x47;
-      const isWebp = headBuf.subarray(0, 4).toString('ascii') === 'RIFF' && headBuf.subarray(8, 12).toString('ascii') === 'WEBP';
+      const isPng =
+        headBuf[0] === 0x89 && headBuf[1] === 0x50 && headBuf[2] === 0x4e && headBuf[3] === 0x47;
+      const isWebp =
+        headBuf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        headBuf.subarray(8, 12).toString('ascii') === 'WEBP';
       const isRealImage = isJpeg || isPng || isWebp || contentType.includes('image/');
       const hasMp4Header = headBuf.subarray(0, 32).includes(Buffer.from('ftyp'));
 
-      const requestedVideo = /\.mp4$/i.test(filename || '');
+      const requestedVideo = /\.mp4$/i.test(filename);
       if (requestedVideo && (isRealImage || !hasMp4Header)) {
-        reader.cancel();
+        reader.cancel().catch(() => {});
         return res.status(502).json({ error: 'Upstream returned poster image instead of MP4 video' });
       }
 
+      if (!isRealImage && !hasMp4Header && !contentType.includes('video/')) {
+        reader.cancel().catch(() => {});
+        return res.status(502).json({ error: 'Invalid media binary header' });
+      }
+
+      const maxAllowedBytes = isRealImage ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES;
       const trueExt = isPng ? 'png' : isWebp ? 'webp' : isRealImage ? 'jpg' : 'mp4';
-      const trueMime = isPng ? 'image/png' : isWebp ? 'image/webp' : isRealImage ? 'image/jpeg' : 'video/mp4';
+      const trueMime = isPng
+        ? 'image/png'
+        : isWebp
+          ? 'image/webp'
+          : isRealImage
+            ? 'image/jpeg'
+            : 'video/mp4';
       const baseName = (filename || 'Free_Instagram_Media')
         .replace(/\.(mp4|jpg|jpeg|png|webp)$/i, '')
         .replace(/[^a-zA-Z0-9._-]/g, '_');
 
       res.setHeader('Content-Type', trueMime);
       res.setHeader('Content-Disposition', `attachment; filename="${baseName}.${trueExt}"`);
-      const contentLength = response.headers.get('content-length');
-      if (contentLength) res.setHeader('Content-Length', contentLength);
+      if (declaredLen > 0) res.setHeader('Content-Length', String(declaredLen));
+
+      let clientClosed = false;
+      res.on('close', () => {
+        clientClosed = true;
+        if (reader) reader.cancel().catch(() => {});
+      });
 
       res.status(200);
       res.write(headBuf);
+      let bytesSent = headBuf.length;
 
-      while (true) {
+      while (!clientClosed) {
         const { done: chunkDone, value } = await reader.read();
         if (chunkDone) break;
+        bytesSent += value.length;
+        if (bytesSent > maxAllowedBytes) {
+          reader.cancel().catch(() => {});
+          break;
+        }
         res.write(Buffer.from(value));
       }
       return res.end();
     } catch {
+      if (reader) reader.cancel().catch(() => {});
       if (!res.headersSent) {
         return res.status(502).json({ error: 'Proxy stream failed' });
       }
       return res.end();
     }
   }
-  // ======================================================================
+
+  // =========================================================================
   // MODE 2: PARALLEL MULTI-SERVER INSTAGRAM EXTRACTOR
   // =========================================================================
   if (!shortcode || !/^[A-Za-z0-9_-]{5,25}$/.test(shortcode)) {
     return res.status(400).json({
       error: 'Invalid Instagram link format. Please paste a valid public Reel, Post, or Carousel URL.'
+    });
+  }
+
+  // Short-circuit repeated requests for recently failed/private links
+  const cacheKey = `${type}:${shortcode}`;
+  const failedAt = failedShortcodeCache.get(cacheKey);
+  if (failedAt && Date.now() - failedAt < FAIL_CACHE_MS) {
+    return res.status(404).json({
+      error:
+        'Unable to download this link. Please verify the URL is correct and the Instagram post or Reel is from a public account.'
     });
   }
 
@@ -670,7 +775,7 @@ export default async function handler(req, res) {
     res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
     return res.status(200).json(fastestResult);
   } catch {
-    // Fallback: GraphQL API (Full carousel + single post + Reel support)
+    // Fallback: GraphQL API
     try {
       const pageRes = await fetchWithTimeout(
         `https://www.instagram.com/${type === 'p' ? 'p' : 'reel'}/${shortcode}/`,
@@ -796,6 +901,7 @@ export default async function handler(req, res) {
           }
 
           if (items.length > 0) {
+            res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
             return res.status(200).json({
               status: 'ok',
               shortcode,
@@ -813,6 +919,10 @@ export default async function handler(req, res) {
     } catch {
       // fall through
     }
+
+    // Cache failed lookup for 45s (prevent memory bloat by capping map size)
+    if (failedShortcodeCache.size > 500) failedShortcodeCache.clear();
+    failedShortcodeCache.set(cacheKey, Date.now());
 
     return res.status(404).json({
       error:

@@ -217,7 +217,6 @@ function MediaPreviewPlayer({ mediaItem }) {
       </span>
     </div>
   );
-}
 
 const FAQ_ITEMS = [
   {
