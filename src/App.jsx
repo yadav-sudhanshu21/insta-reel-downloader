@@ -508,35 +508,54 @@ export default function App() {
   // DIRECT STREAM DOWNLOAD HANDLER (SAFARI SAFE)
   // Returns a promise so "Download All" can run files one by one.
   // ==========================================================
-  const handleDownloadFile = (mediaItem) => {
-    const streamUrl = mediaItem?.downloadUrl || mediaItem?.previewUrl;
-    if (!streamUrl) return Promise.resolve();
- 
-    setDownloadingId(mediaItem.id);
-    setError('');
- 
+const handleDownloadFile = async (mediaItem) => {
     const isVideo = mediaItem.type === 'video';
     const ext = isVideo ? 'mp4' : 'jpg';
     const baseFilename = `Free_Instagram_Media_${result?.shortcode || 'post'}_${(mediaItem.index ?? 0) + 1}`;
-    const proxyUrl = `/api/instagram?downloadUrl=${encodeURIComponent(
-      streamUrl
-    )}&filename=${encodeURIComponent(`${baseFilename}.${ext}`)}`;
- 
-    const a = document.createElement('a');
-    a.href = proxyUrl;
-    a.download = `${baseFilename}.${ext}`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
- 
-    return new Promise((resolve) =>
-      setTimeout(() => {
-        setDownloadingId(null);
-        resolve();
-      }, 1200)
-    );
+    const candidates = [
+      mediaItem?.downloadUrl,
+      mediaItem?.previewUrl,
+      !isVideo ? mediaItem?.thumbnail : null
+    ].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
+
+    if (candidates.length === 0) return;
+
+    setDownloadingId(mediaItem.id);
+    setError('');
+
+    let validProxyUrl = null;
+
+    // Preflight check: verify the stream is real MP4/JPG before triggering download
+    for (const streamUrl of candidates) {
+      const checkUrl = `/api/download?check=1&downloadUrl=${encodeURIComponent(
+        streamUrl
+      )}&filename=${encodeURIComponent(`${baseFilename}.${ext}`)}`;
+      try {
+        const res = await fetch(checkUrl);
+        if (res.ok) {
+          validProxyUrl = `/api/download?downloadUrl=${encodeURIComponent(
+            streamUrl
+          )}&filename=${encodeURIComponent(`${baseFilename}.${ext}`)}`;
+          break;
+        }
+      } catch {
+        continue;
+      }
+    }
+
+    if (validProxyUrl) {
+      const a = document.createElement('a');
+      a.href = validProxyUrl;
+      a.download = `${baseFilename}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } else {
+      setError('Download stream expired or blocked by source CDN. Please re-paste the link and try again.');
+    }
+
+    setTimeout(() => setDownloadingId(null), 1000);
   };
- 
   return (
     <div className="min-h-screen bg-[#1F3D2B] text-[#E8DCC4] font-sans selection:bg-[#8B5CF6] selection:text-white overflow-x-hidden">
       {/* ================================================================= */}
