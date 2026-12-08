@@ -578,7 +578,7 @@ export default function App() {
             className="flex items-center gap-2.5 text-[#E8DCC4] hover:opacity-90 transition"
           >
             <span className="w-7 h-7 rounded-full bg-[#E8DCC4]/15 border border-[#E8DCC4]/30 flex items-center justify-center">
-              <Sparkles className="w-3.5 h-3.5 text-[#8B5CF6]" />
+              <Download className="w-3.5 h-3.5 text-[#8B5CF6]" />
             </span>
             <span className="font-bold tracking-tight text-lg text-[#E8DCC4]">
               Free Instagram Video Downloader
