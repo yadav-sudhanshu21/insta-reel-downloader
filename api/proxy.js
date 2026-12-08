@@ -36,22 +36,22 @@ export default async function handler(request) {
     });
   }
 
-  const isMetaCdn = /(cdninstagram\.com|fbcdn\.net|instagram\.com)/i.test(url);
-  const headers = {
+const baseHeaders = {
     'User-Agent':
-      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
-    Accept: mode === 'image' ? 'image/avif,image/webp,image/*,*/*;q=0.8' : 'video/mp4,video/*,image/*,*/*;q=0.8'
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    Accept:
+      mode === 'image' || /\.(jpg|jpeg|png|webp)$/i.test(filename)
+        ? 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+        : 'video/mp4,video/*,image/*,*/*;q=0.8'
   };
-  if (isMetaCdn) headers.Referer = 'https://www.instagram.com/';
 
   try {
-    const upstream = await fetch(url, { headers, redirect: 'follow' });
-    const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
-
-    if (!upstream.ok || !upstream.body || contentType.includes('text/html') || contentType.includes('application/json')) {
-      return new Response(JSON.stringify({ error: 'Upstream returned non-media response' }), {
-        status: 502,
-        headers: { 'Content-Type': 'application/json' }
+    // Try clean request first (no Referer); if CDN returns 403, retry with Instagram Referer
+    let upstream = await fetch(url, { headers: baseHeaders, redirect: 'follow' });
+    if (!upstream.ok && (upstream.status === 403 || upstream.status === 401)) {
+      upstream = await fetch(url, {
+        headers: { ...baseHeaders, Referer: 'https://www.instagram.com/' },
+        redirect: 'follow'
       });
     }
 
