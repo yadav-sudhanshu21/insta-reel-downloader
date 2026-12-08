@@ -543,7 +543,7 @@ const handleDownloadFile = async (mediaItem) => {
       }
     }
 
-    if (validProxyUrl) {
+if (validProxyUrl) {
       const a = document.createElement('a');
       a.href = validProxyUrl;
       a.download = `${baseFilename}.${ext}`;
@@ -551,18 +551,8 @@ const handleDownloadFile = async (mediaItem) => {
       a.click();
       document.body.removeChild(a);
     } else {
-      // Vercel IP was blocked by the CDN — fall back to direct browser download (user's residential IP)
-      const directUrl = candidates[0];
-      const a = document.createElement('a');
-      a.href = directUrl;
-      a.download = `${baseFilename}.${ext}`;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
+      setError('Could not fetch a valid download stream. Please paste the link again.');
     }
-
     setTimeout(() => setDownloadingId(null), 1000);
   };
   return (

@@ -563,16 +563,16 @@ export default async function handler(req, res) {
     });
   }
 
-  const decodeEscapes = (str) => {
+const decodeEscapes = (str) => {
     if (!str) return '';
     return str
-      .replace(/\\u002F/gi, '/')
-      .replace(/\\u0026/gi, '&')
-      .replace(/\\u0025/gi, '%')
-      .replace(/\\\//g, '/')
-      .replace(/&amp;/g, '&');
+      .replace(/\\+u002F/gi, '/')
+      .replace(/\\+u0026/gi, '&')
+      .replace(/\\+u0025/gi, '%')
+      .replace(/\\+\//g, '/')
+      .replace(/&amp;/g, '&')
+      .replace(/\\+$/g, '');
   };
-
   const targetUrl = `https://www.instagram.com/${type === 'p' ? 'p' : 'reel'}/${shortcode}/`;
 
   // Engine A: AjaxSearch Race
@@ -785,7 +785,7 @@ export default async function handler(req, res) {
       runEmbedParser()
     ]);
 
-    res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
+   res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json(fastestResult);
   } catch {
     // Fallback: GraphQL API
@@ -914,7 +914,7 @@ export default async function handler(req, res) {
           }
 
           if (items.length > 0) {
-            res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
+           res.setHeader('Cache-Control', 'no-store');
             return res.status(200).json({
               status: 'ok',
               shortcode,
