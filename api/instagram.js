@@ -196,10 +196,15 @@ function parseDownloaderHtmlCards(html, decodeEscapes, postType = 'reel') {
   const blocksToParse = cardBlocks.length > 1 ? cardBlocks.slice(1) : [html];
 
   for (const block of blocksToParse) {
-    const thumbMatch =
-      block.match(/<img[^>]+(?:data-src|data-lazy-src|src)=["'](https?:\/\/[^"']+)["']/i) ||
-      block.match(/poster=["'](https?:\/\/[^"']+)["']/i);
-    const thumb = thumbMatch?.[1] ? decodeEscapes(thumbMatch[1]) : '';
+    // Prefer real lazy-loaded image attributes and skip scraper placeholder/loader icons
+    const dataSrcMatch = block.match(/<img[^>]+(?:data-src|data-lazy-src)=["'](https?:\/\/[^"']+)["']/i);
+    const srcMatch = block.match(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/i);
+    const posterMatch = block.match(/poster=["'](https?:\/\/[^"']+)["']/i);
+    const rawThumbCandidate = dataSrcMatch?.[1] || srcMatch?.[1] || posterMatch?.[1] || '';
+    const thumb =
+      rawThumbCandidate && !/(loader|loading|placeholder|blank|\.svg|\.gif)/i.test(rawThumbCandidate)
+        ? decodeEscapes(rawThumbCandidate)
+        : '';
 
     const linkMatches = [
       ...block.matchAll(/<a[^>]+href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)
@@ -348,14 +353,20 @@ export default async function handler(req, res) {
     }
     let reader = null;
     try {
+      const isMetaCdn = /(cdninstagram\.com|fbcdn\.net|instagram\.com)/i.test(proxyImage);
+      const imgHeaders = {
+        'User-Agent':
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+      };
+      if (isMetaCdn) {
+        imgHeaders.Referer = 'https://www.instagram.com/';
+      }
+
       const imgRes = await fetchWithTimeout(
         proxyImage,
         {
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
-            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
-          },
+          headers: imgHeaders,
           redirect: 'follow'
         },
         6000
@@ -410,7 +421,7 @@ export default async function handler(req, res) {
   }
 
   // =========================================================================
-  // MODE 1: STREAMING FILE DOWNLOAD PROXY (Instant + Magic-Byte Check + Cap)
+  // MODE 1: STREAMING FILE DOWNLOAD PROXY (Instant + Smart CDN Headers + Cap)
   // =========================================================================
   if (downloadUrl) {
     if (!isSafeHttpUrl(downloadUrl)) {
@@ -418,15 +429,20 @@ export default async function handler(req, res) {
     }
     let reader = null;
     try {
+      const isMetaCdn = /(cdninstagram\.com|fbcdn\.net|instagram\.com)/i.test(downloadUrl);
+      const proxyHeaders = {
+        'User-Agent':
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
+        Accept: 'video/mp4,video/*,image/*,*/*;q=0.8'
+      };
+      if (isMetaCdn) {
+        proxyHeaders.Referer = 'https://www.instagram.com/';
+      }
+
       const response = await fetchWithTimeout(
         downloadUrl,
         {
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
-            Accept: 'video/mp4,video/*,image/*,*/*;q=0.8',
-            Referer: 'https://www.instagram.com/'
-          },
+          headers: proxyHeaders,
           redirect: 'follow'
         },
         15000
@@ -678,21 +694,18 @@ export default async function handler(req, res) {
     const videos = [];
     const images = [];
 
-    for (const m of html.matchAll(/\\?"video_url\\?"\s*:\s*\\?"([^"\\]+)\\?"/g)) {
+    for (const m of html.matchAll(/\\?"video_url\\?"\s*:\s*\\?"((?:\\.|[^"\\])+)\\?"/g)) {
       videos.push(decodeEscapes(m[1]));
     }
-    for (const m of html.matchAll(/"video_url"\s*:\s*"([^"]+)"/g)) {
-      videos.push(decodeEscapes(m[1]));
-    }
-    for (const m of html.matchAll(/\\?"display_url\\?"\s*:\s*\\?"([^"\\]+)\\?"/g)) {
+    for (const m of html.matchAll(/\\?"display_url\\?"\s*:\s*\\?"((?:\\.|[^"\\])+)\\?"/g)) {
       images.push(decodeEscapes(m[1]));
     }
     for (const m of html.matchAll(/class="EmbeddedMediaImage"[^>]+src="([^"]+)"/g)) {
       images.push(decodeEscapes(m[1]));
     }
 
-    const uniqueVideos = [...new Set(videos)].filter((u) => u.startsWith('http'));
-    const uniqueImages = [...new Set(images)].filter((u) => u.startsWith('http'));
+    const uniqueVideos = [...new Set(videos)].filter((u) => isSafeHttpUrl(u));
+    const uniqueImages = [...new Set(images)].filter((u) => isSafeHttpUrl(u));
 
     if (type === 'reel' || type === 'tv') {
       if (uniqueVideos.length === 0) throw new Error('No reel video in embed');
