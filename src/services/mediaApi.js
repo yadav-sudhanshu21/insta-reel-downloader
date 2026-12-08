@@ -17,6 +17,7 @@ export async function extractInstagramMedia({ shortcode, type }) {
   }
 
   const rawItems = type === 'reel' || type === 'tv' ? [data.items[0]] : data.items;
+  const authorHandle = (data.authorHandle || 'instagram').replace(/[^a-zA-Z0-9._-]/g, '');
 
   const mediaItems = rawItems.map((item, idx) => {
     const isVid = item.type === 'video';
@@ -27,6 +28,7 @@ export async function extractInstagramMedia({ shortcode, type }) {
       index: idx,
       id: `ig-${shortcode}-${idx}`,
       type: isVid ? 'video' : 'photo',
+      authorHandle,
       thumbnail: item.thumbnail || (!isVid ? primaryStream : ''),
       previewUrl: primaryStream,
       downloadUrl: primaryStream,
@@ -38,7 +40,7 @@ export async function extractInstagramMedia({ shortcode, type }) {
   return {
     shortcode,
     postType: mediaItems.length > 1 ? 'CAROUSEL' : type.toUpperCase(),
-    authorHandle: data.authorHandle || 'instagram',
+    authorHandle,
     mediaItems
   };
 }
@@ -46,42 +48,25 @@ export async function extractInstagramMedia({ shortcode, type }) {
 export async function triggerVerifiedDownload(mediaItem, shortcode) {
   const isVideo = mediaItem.type === 'video';
   const ext = isVideo ? 'mp4' : 'jpg';
-  const baseFilename = `Free_Instagram_Media_${shortcode || 'post'}_${(mediaItem.index ?? 0) + 1}`;
-  const filename = `${baseFilename}.${ext}`;
+  const prefix = mediaItem.authorHandle || 'instagram';
+  const suffix = (mediaItem.index ?? 0) > 0 ? `_${mediaItem.index + 1}` : '';
+  const filename = `${prefix}_${shortcode || 'post'}${suffix}.${ext}`;
 
-  const candidates = [
-    mediaItem.downloadUrl,
-    mediaItem.backupUrl,
-    !isVideo ? mediaItem.thumbnail : null
-  ].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
-
-  for (const streamUrl of candidates) {
-    const checkUrl = `/api/proxy?mode=download&check=1&url=${encodeURIComponent(
-      streamUrl
-    )}&filename=${encodeURIComponent(filename)}`;
-
-    try {
-      const checkRes = await fetch(checkUrl);
-      if (checkRes.ok) {
-        const downloadUrl = `/api/proxy?mode=download&url=${encodeURIComponent(
-          streamUrl
-        )}&filename=${encodeURIComponent(filename)}`;
-
-        const a = document.createElement('a');
-        a.href = downloadUrl;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        return { ok: true };
-      }
-    } catch {
-      continue;
-    }
+  const streamUrl = mediaItem.downloadUrl || mediaItem.backupUrl || (!isVideo ? mediaItem.thumbnail : null);
+  if (!streamUrl) {
+    return { ok: false, error: 'No download link found. Please paste the link again.' };
   }
 
-  return {
-    ok: false,
-    error: 'Download stream expired or unavailable. Please paste the link again.'
-  };
+  const downloadUrl = `/api/proxy?mode=download&url=${encodeURIComponent(
+    streamUrl
+  )}&filename=${encodeURIComponent(filename)}`;
+
+  const a = document.createElement('a');
+  a.href = downloadUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+
+  return { ok: true };
 }
