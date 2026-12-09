@@ -6,51 +6,36 @@ import {
   extractSidecarFromJsonText
 } from './parsers.js';
 
-// Engine 0: Optional RapidAPI (Set RAPIDAPI_KEY & RAPIDAPI_HOST in Vercel Env for 99.9% uptime)
-export async function runRapidApiEngine(targetUrl, shortcode, type) {
-  const apiKey = process.env.RAPIDAPI_KEY;
-  const apiHost = process.env.RAPIDAPI_HOST;
-  const apiEndpoint = process.env.RAPIDAPI_ENDPOINT;
-  if (!apiKey || !apiHost || !apiEndpoint) throw new Error('RapidAPI not configured');
+// Fast check to confirm the CDN actually serves media (not 403 / HTML / expired timestamp)
+export async function verifyStreamableUrl(url) {
+  if (!url || !isSafeHttpUrl(url)) return false;
 
-  const url = `${apiEndpoint}?url=${encodeURIComponent(targetUrl)}`;
-  const res = await fetchWithTimeout(
-    url,
-    {
-      headers: {
-        'x-rapidapi-key': apiKey,
-        'x-rapidapi-host': apiHost
-      }
-    },
-    6000
-  );
-  if (!res.ok) throw new Error('RapidAPI failed');
-  const data = await res.json();
+  const baseHeaders = {
+    'User-Agent':
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    Range: 'bytes=0-63'
+  };
 
-  // Normalizes common RapidAPI Instagram downloader response shapes
-  const rawList = Array.isArray(data) ? data : data.media || data.items || data.data || [];
-  if (!Array.isArray(rawList) || rawList.length === 0) throw new Error('RapidAPI empty');
+  try {
+    let res = await fetchWithTimeout(url, { method: 'GET', headers: baseHeaders, redirect: 'follow' }, 3000);
+    if (!res.ok && (res.status === 403 || res.status === 401)) {
+      res.body?.cancel().catch(() => {});
+      res = await fetchWithTimeout(
+        url,
+        { method: 'GET', headers: { ...baseHeaders, Referer: 'https://www.instagram.com/' }, redirect: 'follow' },
+        3000
+      );
+    }
 
-  const items = rawList
-    .map((entry, idx) => {
-      const videoUrl = entry.video || entry.video_url || (entry.type === 'video' ? entry.url : null);
-      const imageUrl = entry.image || entry.image_url || (!videoUrl ? entry.url : null);
-      const isVid = Boolean(videoUrl);
-      if (!videoUrl && !imageUrl) return null;
-      return {
-        index: idx,
-        type: isVid ? 'video' : 'photo',
-        videoUrl: isVid ? videoUrl : null,
-        imageUrl: !isVid ? imageUrl : null,
-        backupUrl: videoUrl || imageUrl,
-        thumbnail: entry.thumbnail || entry.thumb || imageUrl || '',
-        qualityLabel: 'Original HD'
-      };
-    })
-    .filter(Boolean);
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    res.body?.cancel().catch(() => {});
 
-  if (items.length === 0) throw new Error('RapidAPI no valid items');
-  return { status: 'ok', shortcode, authorHandle: 'instagram', items };
+    if (!res.ok && res.status !== 206) return false;
+    if (ct.includes('text/html') || ct.includes('application/json') || ct.includes('text/plain')) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Engine 1: AjaxSearch Scrapers
@@ -71,7 +56,7 @@ export async function runAjaxEngine(endpoint, targetUrl, shortcode, type) {
       },
       body: body.toString()
     },
-    5000
+    6500
   );
 
   if (!res.ok) throw new Error('Ajax failed');
@@ -83,7 +68,7 @@ export async function runAjaxEngine(endpoint, targetUrl, shortcode, type) {
 
   const items = parseDownloaderHtmlCards(rawHtml, type);
   if (items.length === 0) throw new Error('No items');
-  return { status: 'ok', shortcode, authorHandle: 'instagram', items };
+  return { status: 'ok', source: originUrl, shortcode, authorHandle: 'instagram', items };
 }
 
 // Engine 2: SnapSave Unpacker
@@ -101,7 +86,7 @@ export async function runSnapSaveEngine(targetUrl, shortcode, type) {
       },
       body: new URLSearchParams({ url: targetUrl, lang: 'en' }).toString()
     },
-    5000
+    6500
   );
 
   if (!res.ok) throw new Error('SnapSave failed');
@@ -109,7 +94,7 @@ export async function runSnapSaveEngine(targetUrl, shortcode, type) {
   const unpacked = decodeSnapSaveEval(text) || text;
   const items = parseDownloaderHtmlCards(unpacked, type);
   if (items.length === 0) throw new Error('No items');
-  return { status: 'ok', shortcode, authorHandle: 'instagram', items };
+  return { status: 'ok', source: 'snapsave', shortcode, authorHandle: 'instagram', items };
 }
 
 // Engine 3: Instagram Embed Captioned Parser
@@ -123,7 +108,7 @@ export async function runEmbedEngine(shortcode, type) {
         Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
       }
     },
-    5000
+    6000
   );
 
   if (!res.ok) throw new Error('Embed failed');
@@ -137,7 +122,7 @@ export async function runEmbedEngine(shortcode, type) {
   const unescapedHtml = decodeEscapes(html.replace(/\\"/g, '"'));
   const sidecarItems = extractSidecarFromJsonText(unescapedHtml, type);
   if (sidecarItems && sidecarItems.length > 0) {
-    return { status: 'ok', shortcode, authorHandle, items: sidecarItems };
+    return { status: 'ok', source: 'embed', shortcode, authorHandle, items: sidecarItems };
   }
 
   const videos = [];
@@ -155,29 +140,11 @@ export async function runEmbedEngine(shortcode, type) {
   const uniqueVideos = [...new Set(videos)].filter(isSafeHttpUrl);
   const uniqueImages = [...new Set(images)].filter(isSafeHttpUrl);
 
-  if (type === 'reel' || type === 'tv') {
-    if (uniqueVideos.length === 0) throw new Error('No reel video in embed');
+  if (type === 'reel' || type === 'tv' || uniqueVideos.length > 0) {
+    if (uniqueVideos.length === 0) throw new Error('No video in embed');
     return {
       status: 'ok',
-      shortcode,
-      authorHandle,
-      items: [
-        {
-          index: 0,
-          type: 'video',
-          videoUrl: uniqueVideos[0],
-          imageUrl: null,
-          backupUrl: uniqueVideos[0],
-          thumbnail: uniqueImages[0] || '',
-          qualityLabel: 'Original HD'
-        }
-      ]
-    };
-  }
-
-  if (uniqueVideos.length > 0) {
-    return {
-      status: 'ok',
+      source: 'embed',
       shortcode,
       authorHandle,
       items: [
@@ -197,6 +164,7 @@ export async function runEmbedEngine(shortcode, type) {
   if (uniqueImages.length === 0) throw new Error('No media in embed');
   return {
     status: 'ok',
+    source: 'embed',
     shortcode,
     authorHandle,
     items: uniqueImages.map((img, i) => ({
@@ -208,5 +176,79 @@ export async function runEmbedEngine(shortcode, type) {
       thumbnail: img,
       qualityLabel: 'Original HD'
     }))
+  };
+}
+
+// Engine 4 (Safety Net): Apify Free Tier ($5/mo free credit, no card) — only runs if all free engines fail
+export async function runApifyEngine(targetUrl, shortcode, type) {
+  const token = process.env.APIFY_TOKEN;
+  if (!token) throw new Error('Apify not configured');
+
+  const endpoint = `https://api.apify.com/v2/actors/apify~instagram-scraper/run-sync-get-dataset-items?token=${encodeURIComponent(token)}`;
+  const res = await fetchWithTimeout(
+    endpoint,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        directUrls: [targetUrl],
+        resultsType: 'posts',
+        resultsLimit: 1
+      })
+    },
+    20000
+  );
+
+  if (!res.ok) throw new Error('Apify failed');
+  const list = await res.json();
+  const post = Array.isArray(list) ? list[0] : null;
+  if (!post) throw new Error('Apify empty');
+
+  const authorHandle = post.ownerUsername || 'instagram';
+  const childPosts = Array.isArray(post.childPosts) ? post.childPosts : [];
+
+  if (childPosts.length > 0 && type !== 'reel' && type !== 'tv') {
+    const items = childPosts
+      .map((child, idx) => {
+        const isVid = Boolean(child.videoUrl);
+        const stream = isVid ? child.videoUrl : child.displayUrl;
+        if (!stream) return null;
+        return {
+          index: idx,
+          type: isVid ? 'video' : 'photo',
+          videoUrl: isVid ? stream : null,
+          imageUrl: !isVid ? stream : null,
+          backupUrl: stream,
+          thumbnail: child.displayUrl || '',
+          qualityLabel: 'Original HD'
+        };
+      })
+      .filter(Boolean);
+
+    if (items.length > 0) {
+      return { status: 'ok', source: 'apify', shortcode, authorHandle, items };
+    }
+  }
+
+  const isVid = Boolean(post.videoUrl);
+  const stream = isVid ? post.videoUrl : post.displayUrl;
+  if (!stream) throw new Error('Apify returned no media URL');
+
+  return {
+    status: 'ok',
+    source: 'apify',
+    shortcode,
+    authorHandle,
+    items: [
+      {
+        index: 0,
+        type: isVid ? 'video' : 'photo',
+        videoUrl: isVid ? stream : null,
+        imageUrl: !isVid ? stream : null,
+        backupUrl: stream,
+        thumbnail: post.displayUrl || '',
+        qualityLabel: 'Original HD'
+      }
+    ]
   };
 }
