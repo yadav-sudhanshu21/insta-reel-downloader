@@ -52,14 +52,20 @@ export async function triggerVerifiedDownload(mediaItem, shortcode) {
   const suffix = (mediaItem.index ?? 0) > 0 ? `_${mediaItem.index + 1}` : '';
   const filename = `${prefix}_${shortcode || 'post'}${suffix}.${ext}`;
 
-  const streamUrl = mediaItem.downloadUrl || mediaItem.backupUrl || (!isVideo ? mediaItem.thumbnail : null);
+  const streamUrl =
+    mediaItem.downloadUrl || mediaItem.backupUrl || (!isVideo ? mediaItem.thumbnail : null);
   if (!streamUrl) {
     return { ok: false, error: 'No download link found. Please paste the link again.' };
   }
 
+  const backupParam =
+    mediaItem.backupUrl && mediaItem.backupUrl !== streamUrl
+      ? `&backup=${encodeURIComponent(mediaItem.backupUrl)}`
+      : '';
+
   const downloadUrl = `/api/proxy?mode=download&url=${encodeURIComponent(
     streamUrl
-  )}&filename=${encodeURIComponent(filename)}`;
+  )}${backupParam}&filename=${encodeURIComponent(filename)}`;
 
   const a = document.createElement('a');
   a.href = downloadUrl;
